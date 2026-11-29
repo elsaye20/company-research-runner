@@ -14,7 +14,8 @@ from verify import verify_document
 ap = argparse.ArgumentParser()
 ap.add_argument("dbpath"); ap.add_argument("store")
 ap.add_argument("--ciks", default=""); ap.add_argument("--limit", type=int, default=0)
-ap.add_argument("--minutes", type=float, default=330)          # stop well inside the 6-hour Actions job limit
+ap.add_argument("--minutes", type=float, default=330)
+ap.add_argument("--forms", default="")                         # tests only: restrict to these forms          # stop well inside the 6-hour Actions job limit
 a = ap.parse_args()
 
 if a.store.startswith("local:"):
@@ -87,9 +88,10 @@ def index_filing(f):
     bump("filings_indexed"); return True
 
 def path_for(cik, form, period, acc, seq, fn):
-    ext = os.path.splitext(fn)[1].lower() or ".bin"
+    """One folder per filing; SEC's original file names inside, so pages find their images (D-019)."""
     safe_form = re.sub(r"[^A-Za-z0-9-]+", "_", form)
-    return f"US/{cik}/{safe_form}/{period}__{acc}__{seq:03d}{ext}"
+    safe_fn = re.sub(r"[^A-Za-z0-9._-]+", "_", fn)
+    return f"US/{cik}/{safe_form}/{period}__{acc}/{safe_fn}"
 
 def fetch_document(d):
     did, url, fn, seq, isz, typ, cik, form, period, acc, filed = d
@@ -125,18 +127,24 @@ def fetch_document(d):
 deadline = time.time() + a.minutes * 60
 today = datetime.date.today().isoformat()
 cik_filter = [int(x) for x in a.ciks.split(",") if x.strip()]
+forms = [x.strip() for x in a.forms.split(",") if x.strip()]
+where_form = f" AND form IN ({','.join('?'*len(forms))})" if forms else ""
 where_cik = f" AND id IN (SELECT filing_id FROM filing_company WHERE cik IN ({','.join('?'*len(cik_filter))}))" if cik_filter else ""
-q = f"""SELECT id, cik, accession, form, items, primary_doc FROM filing
-        WHERE pull=1 AND (status='expected' OR (status='failed' AND retry_after<=?)){where_cik} ORDER BY filing_date DESC"""
+q = f"""SELECT id, cik, accession, form, items, primary_doc, status FROM filing
+        WHERE pull=1 AND (status='expected' OR (status='failed' AND retry_after<=?)
+              OR (status='indexed' AND EXISTS (SELECT 1 FROM document d WHERE d.filing_id=filing.id AND d.pull=1
+                  AND (d.status IN ('expected','attempted','downloaded','verified') OR (d.status='failed' AND d.retry_after<=?)))))
+              {where_cik}{where_form} ORDER BY filing_date DESC"""
 if a.limit: q += f" LIMIT {a.limit}"
 outcome = "ok"
 try:
-    for f in con.execute(q, [today] + cik_filter).fetchall():
+    for f in con.execute(q, [today, today] + cik_filter + forms).fetchall():
         if time.time() > deadline: outcome = "time limit (will resume)"; break
-        if not index_filing(f): continue
+        if f[6] != "indexed" and not index_filing(f[:6]): continue
         docs = con.execute("""SELECT d.id, d.url, d.filename, d.seq, d.index_size, d.doc_type, f.cik, f.form, f.report_date, f.accession, f.filing_date
                               FROM document d JOIN filing f ON f.id=d.filing_id
-                              WHERE d.filing_id=? AND d.pull=1 AND d.status IN ('expected','attempted','downloaded','verified','failed')""", (f[0],)).fetchall()
+                              WHERE d.filing_id=? AND d.pull=1 AND (d.status IN ('expected','attempted','downloaded','verified')
+                                    OR (d.status='failed' AND d.retry_after<=?))""", (f[0], today)).fetchall()
         for d in docs: fetch_document(d)
         left = con.execute("SELECT count(*) FROM document WHERE filing_id=? AND pull=1 AND status!='stored'", (f[0],)).fetchone()[0]
         if not left: con.execute("UPDATE filing SET status='done', updated_at=? WHERE id=?", (db.now(), f[0]))

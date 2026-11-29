@@ -52,4 +52,6 @@ def keep_document(filing_class, form, items, doc_type, is_primary):
         return True, None
     if t.startswith(KEEP_EXHIBIT_PREFIX):
         return True, None
+    if t == "GRAPHIC":                      # images shown inside the filing's pages (D-019)
+        return True, None
     return False, "exhibit type not on allow-list"

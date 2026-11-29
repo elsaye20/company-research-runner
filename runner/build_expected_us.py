@@ -60,6 +60,8 @@ for nm in sorted(x for x in names if x.startswith("CIK") and "-submissions-" not
         ct["filings_new" if cur.rowcount else "filings_already_listed"] += 1
         if cur.rowcount:
             ct["filings_new_pull" if pull else "filings_new_not_pulled"] += 1
+        fid = con.execute("SELECT id FROM filing WHERE source='SEC' AND accession=?", (r["accessionNumber"],)).fetchone()[0]
+        con.execute("INSERT OR IGNORE INTO filing_company(filing_id, cik) VALUES(?,?)", (fid, cik))
 con.commit()
 db.end_run(con, run_id, "ok", dict(ct), f"window {SINCE}..{as_of}")
 print(json.dumps(dict(ct), indent=1))

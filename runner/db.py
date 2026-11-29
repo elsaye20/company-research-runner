@@ -1,4 +1,4 @@
-"""The one database. Every job writes only here (D-010). No log files.
+﻿"""The one database. Every job writes only here (D-010). No log files.
 
 Status ladder for documents: expected -> attempted -> downloaded -> verified -> stored.
 Failures: status 'failed' with reason_code and retry_after. Nothing is 'stored' without Drive's checksum matching.
@@ -13,12 +13,14 @@ CREATE TABLE IF NOT EXISTS company (
   website TEXT, ein TEXT, in_scope INTEGER, scope_reason TEXT,
   universe_ci INTEGER, universe_match TEXT, source TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS filing (           -- the expected list, one row per filing
-  id INTEGER PRIMARY KEY, source TEXT, cik INTEGER, accession TEXT, form TEXT, items TEXT,
+  id INTEGER PRIMARY KEY, source TEXT, cik INTEGER, accession TEXT, form TEXT, items TEXT,  -- cik = first company listed under; all links in filing_company
   filing_date TEXT, report_date TEXT, primary_doc TEXT, primary_desc TEXT, sec_size INTEGER, is_xbrl INTEGER,
   learn_class TEXT, pull INTEGER, not_pulled_reason TEXT,
   status TEXT DEFAULT 'expected',              -- expected | indexed | done | failed
   reason_code TEXT, retry_after TEXT, updated_at TEXT,
   UNIQUE(source, accession));
+CREATE TABLE IF NOT EXISTS filing_company (  -- a filing can belong to several companies (co-registrants, 13D filer and subject)
+  filing_id INTEGER REFERENCES filing(id), cik INTEGER, PRIMARY KEY(filing_id, cik));
 CREATE TABLE IF NOT EXISTS document (         -- one row per file inside a filing (from the filing index)
   id INTEGER PRIMARY KEY, filing_id INTEGER REFERENCES filing(id), seq INTEGER, doc_type TEXT,
   filename TEXT, description TEXT, index_size INTEGER, url TEXT, pull INTEGER, not_pulled_reason TEXT,

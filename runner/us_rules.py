@@ -1,9 +1,9 @@
-"""US learning-value allow-list (D-004, D-015). Decisions use only SEC's own structured fields
+﻿"""US learning-value allow-list (D-004, D-015). Decisions use only SEC's own structured fields
 (form type, 8-K item codes, exhibit document type). No keyword or file-name classification.
 """
 WINDOW_YEARS = 5
 ANNUAL = {"10-K", "10-K/A", "10-KT", "10-KT/A", "20-F", "20-F/A", "40-F", "40-F/A"}
-ABS_FORMS = {"10-D", "10-D/A", "ABS-EE", "ABS-15G", "ABS-15G/A"}
+ABS_FORMS = {"10-D", "10-D/A", "ABS-EE"}   # filed by the securitisation vehicle itself (ABS-15G is also filed by operating companies, so it is NOT used)
 ABS_SIC = {"6189"}
 
 FORM_CLASS = {

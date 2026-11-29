@@ -1,0 +1,38 @@
+# Documents and data never go in this repository
+*.tsv
+*.csv
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.json
+*.jsonl
+*.json.gz
+*.gz
+*.zip
+*.7z
+*.pdf
+*.htm
+*.html
+*.xhtml
+*.xml
+*.xbrl
+*.xls
+*.xlsx
+*.txt
+*.parquet
+*.pkl
+# keys and secrets
+*.pem
+*.key
+*credentials*
+*service-account*
+token*
+.env
+# python
+__pycache__/
+*.pyc
+.venv/
+# scratch
+scratch/

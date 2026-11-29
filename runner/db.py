@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS document (         -- one row per file inside a filin
   id INTEGER PRIMARY KEY, filing_id INTEGER REFERENCES filing(id), seq INTEGER, doc_type TEXT,
   filename TEXT, description TEXT, index_size INTEGER, url TEXT, pull INTEGER, not_pulled_reason TEXT,
   status TEXT DEFAULT 'expected', http_status INTEGER, bytes INTEGER, md5 TEXT, sha256 TEXT,
+  received_bytes INTEGER, received_md5 TEXT, transform TEXT,   -- what the server sent, and any CDN injection removed
   content_type TEXT, verify_result TEXT, drive_id TEXT, drive_md5 TEXT, path TEXT,
   reason_code TEXT, retry_after TEXT, fetched_at TEXT, run_id INTEGER, updated_at TEXT,
   UNIQUE(filing_id, filename));
@@ -41,9 +42,17 @@ def now():
     return datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+# Columns added after a table first existed: (table, column, type). Applied on connect, never dropped.
+MIGRATIONS = [("document", "received_bytes", "INTEGER"), ("document", "received_md5", "TEXT"), ("document", "transform", "TEXT")]
+
+
 def connect(path):
     con = sqlite3.connect(path)
     con.executescript(SCHEMA)
+    for table, col, typ in MIGRATIONS:
+        if col not in {r[1] for r in con.execute(f"PRAGMA table_info({table})")}:
+            con.execute(f"ALTER TABLE {table} ADD COLUMN {col} {typ}")
+    con.commit()
     return con
 
 

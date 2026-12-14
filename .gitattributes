@@ -1,0 +1,28 @@
+# Line endings: every text file is stored with LF in git and checked out with LF (any OS, any core.autocrlf).
+* text=auto eol=lf
+*.sh text eol=lf
+
+# Binary files: never converted, never diffed as text.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.webp binary
+*.ico binary
+*.pdf binary
+*.zip binary
+*.gz binary
+*.7z binary
+*.xlsx binary
+*.xls binary
+*.docx binary
+*.doc binary
+*.pptx binary
+*.sqlite binary
+*.db binary
+*.pyc binary
+*.exe binary
+*.dll binary
+*.woff binary
+*.woff2 binary
+*.ttf binary

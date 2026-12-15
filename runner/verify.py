@@ -36,6 +36,8 @@ def magic(body):
 EXPECT = {".pdf": {"pdf"}, ".htm": {"html", "text"}, ".html": {"html", "text"}, ".xml": {"html", "text"},
           ".txt": {"text", "html"}, ".png": {"png"}, ".jpg": {"jpg"}, ".jpeg": {"jpg"}, ".gif": {"gif"}, ".zip": {"zip"}}
 
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif"}
+
 
 class _T(html.parser.HTMLParser):
     def __init__(self):
@@ -83,7 +85,10 @@ def verify_document(body, filename, doc_type, content_length, index_size, cik, p
     kind = magic(body)
     ext = ("." + filename.rsplit(".", 1)[-1].lower()) if "." in filename else ""
     if ext in EXPECT and kind not in EXPECT[ext]:
-        return False, f"content is {kind}, file declared {ext}"
+        # SEC itself names some images with the wrong extension: accepted when the bytes are a real image and the size equals SEC's index
+        if not (ext in IMAGE_EXT and kind in ("png", "jpg", "gif") and index_size):
+            return False, f"content is {kind}, file declared {ext}"
+        out.append(f"NOTE image is {kind}, SEC named it {ext}")
     out.append(f"type {kind}")
     if kind == "pdf":
         try:

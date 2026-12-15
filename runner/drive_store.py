@@ -8,6 +8,7 @@ drive.file only sees files this app created, so the root folder is found or crea
 import hashlib
 import io
 import os
+import threading
 
 from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
@@ -38,11 +39,22 @@ def _esc(s):
 
 class DriveStore:
     def __init__(self, creds=None, top=TOP):
-        self.svc = build("drive", "v3", credentials=creds or _creds_from_env(), cache_discovery=False)
+        self._creds, self._local, self._lock = creds, threading.local(), threading.RLock()
         self._dirs = {}
         self.root = self._folder(None, top)
 
+    @property
+    def svc(self):
+        """One Drive client per thread (the HTTP client underneath is not thread-safe)."""
+        if not hasattr(self._local, "svc"):
+            self._local.svc = build("drive", "v3", credentials=self._creds or _creds_from_env(), cache_discovery=False)
+        return self._local.svc
+
     def _folder(self, parent, name):
+        with self._lock:                                         # one thread at a time, so a folder is never created twice
+            return self._folder_locked(parent, name)
+
+    def _folder_locked(self, parent, name):
         key = (parent, name)
         if key in self._dirs:
             return self._dirs[key]

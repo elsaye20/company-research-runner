@@ -4,7 +4,7 @@ Storage backends: 'local:<dir>' (tests) or 'drive' (OAuth drive.file; see drive_
 A document reaches 'stored' only when the stored copy's checksum equals the downloaded bytes' MD5.
 Usage: python -I fetch_us.py <pull.sqlite> <store> --ciks 320193,789019|ALL [--limit N] [--minutes M]
 """
-import sys, os, re, json, time, hashlib, argparse, datetime, http.client, urllib.request, urllib.error
+import sys, os, re, json, time, hashlib, argparse, datetime, http.client, collections, concurrent.futures, urllib.request, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import db
 from sec_ua import sec_user_agent, assert_sec_host
@@ -122,12 +122,34 @@ def fetch_document(d):
                     ("verify: " + result[:80], retry_date(7), did)); bump("doc_verify_fail"); return
     con.execute("UPDATE document SET status='verified' WHERE id=?", (did,))
     p = path_for(cik, form, period or filed, acc, seq or 0, fn)
-    sid, smd5 = store.put(p, body)
+    pending.append((pool.submit(store.put, p, body), did, p, md5))
+    while len(pending) >= MAX_PENDING: finish_upload()
+
+def finish_upload():
+    """Record the oldest upload. Only the main thread writes to the database."""
+    fut, did, p, md5 = pending.popleft()
+    try:
+        sid, smd5 = fut.result()
+    except Exception as e:
+        con.execute("UPDATE document SET status='failed', reason_code=?, retry_after=? WHERE id=?",
+                    (f"store: {type(e).__name__}: {str(e)[:150]}", retry_date(1), did)); bump("doc_store_error")
+        if ct["doc_store_error"] >= 20: raise RuntimeError("20 store errors, stopping") from e
+        return
     if smd5 != md5:
         con.execute("UPDATE document SET status='failed', reason_code='store checksum mismatch', retry_after=?, drive_id=?, drive_md5=? WHERE id=?",
                     (retry_date(1), sid, smd5, did)); bump("doc_store_mismatch"); return
     con.execute("UPDATE document SET status='stored', drive_id=?, drive_md5=?, path=?, reason_code=NULL, retry_after=NULL, updated_at=? WHERE id=?",
                 (sid, smd5, p, db.now(), did)); bump("doc_stored")
+
+WORKERS, MAX_PENDING, BATCH = 6, 24, 25                          # parallel uploads; documents held in memory; filings per commit
+pool = concurrent.futures.ThreadPoolExecutor(WORKERS); pending = collections.deque(); batch = []
+
+def finish_batch():
+    while pending: finish_upload()
+    for fid in batch:
+        if not con.execute("SELECT count(*) FROM document WHERE filing_id=? AND pull=1 AND status!='stored'", (fid,)).fetchone()[0]:
+            con.execute("UPDATE filing SET status='done', updated_at=? WHERE id=?", (db.now(), fid))
+    batch.clear(); con.commit()
 
 deadline = time.time() + a.minutes * 60
 today = "9999-12-31" if a.retry_now else datetime.date.today().isoformat()
@@ -152,9 +174,9 @@ try:
                               WHERE d.filing_id=? AND d.pull=1 AND (d.status IN ('expected','attempted','downloaded','verified')
                                     OR (d.status='failed' AND d.retry_after<=?))""", (f[0], today)).fetchall()
         for d in docs: fetch_document(d)
-        left = con.execute("SELECT count(*) FROM document WHERE filing_id=? AND pull=1 AND status!='stored'", (f[0],)).fetchone()[0]
-        if not left: con.execute("UPDATE filing SET status='done', updated_at=? WHERE id=?", (db.now(), f[0]))
-        con.commit()
+        batch.append(f[0])
+        if len(batch) >= BATCH: finish_batch()
+    finish_batch()
 except Exception as e:
     outcome = f"error: {type(e).__name__}: {str(e)[:200]}"; raise
 finally:

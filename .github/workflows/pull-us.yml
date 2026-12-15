@@ -33,7 +33,8 @@ jobs:
       - name: Expected list
         run: python -I runner/build_expected_us.py "$RUNNER_TEMP/sec/submissions.zip" "$RUNNER_TEMP/pull.sqlite"
       - name: Fetch
-        run: python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "${{ inputs.ciks }}" --limit "${{ inputs.limit }}" --minutes "${{ inputs.minutes }}"
+        run: |
+          python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "${{ inputs.ciks }}" --limit "${{ inputs.limit }}" --minutes "${{ inputs.minutes }}"
       - name: Copy database to Drive
         if: always()
         run: python -I runner/upload_db.py "$RUNNER_TEMP/pull.sqlite"

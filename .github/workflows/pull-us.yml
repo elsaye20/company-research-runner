@@ -12,6 +12,10 @@ on:
       minutes:
         description: "Stop after this many minutes (job limit is 6 h)"
         default: "330"
+      retry_now:
+        description: "Retry failed documents before their retry date"
+        type: boolean
+        default: false
 concurrency: pull-us
 jobs:
   pull:
@@ -27,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install google-api-python-client google-auth
+      - run: pip install google-api-python-client google-auth pypdf
       - name: SEC bulk submissions
         run: python -I runner/fetch_sec_bulk.py submissions.zip "$RUNNER_TEMP/sec"
       - name: Restore the last database copy
@@ -36,7 +40,7 @@ jobs:
         run: python -I runner/build_expected_us.py "$RUNNER_TEMP/sec/submissions.zip" "$RUNNER_TEMP/pull.sqlite" --ciks "${{ inputs.ciks }}"
       - name: Fetch
         run: |
-          python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "${{ inputs.ciks }}" --limit "${{ inputs.limit }}" --minutes "${{ inputs.minutes }}"
+          python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "${{ inputs.ciks }}" --limit "${{ inputs.limit }}" --minutes "${{ inputs.minutes }}" ${{ inputs.retry_now && '--retry-now' || '' }}
       - name: Copy database to Drive
         if: always()
         run: python -I runner/upload_db.py "$RUNNER_TEMP/pull.sqlite"

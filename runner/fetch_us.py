@@ -13,7 +13,8 @@ from verify import verify_document
 
 ap = argparse.ArgumentParser()
 ap.add_argument("dbpath"); ap.add_argument("store")
-ap.add_argument("--ciks", required=True); ap.add_argument("--limit", type=int, default=0)
+ap.add_argument("--ciks", required=True); ap.add_argument("--retry-now", action="store_true")             # retry failed documents before their retry date
+ap.add_argument("--limit", type=int, default=0)
 ap.add_argument("--minutes", type=float, default=330)
 ap.add_argument("--forms", default="")                         # tests only: restrict to these forms          # stop well inside the 6-hour Actions job limit
 a = ap.parse_args()
@@ -129,7 +130,7 @@ def fetch_document(d):
                 (sid, smd5, p, db.now(), did)); bump("doc_stored")
 
 deadline = time.time() + a.minutes * 60
-today = datetime.date.today().isoformat()
+today = "9999-12-31" if a.retry_now else datetime.date.today().isoformat()
 cik_filter = [] if a.ciks.strip() == "ALL" else [int(x) for x in a.ciks.split(",") if x.strip()]
 if not cik_filter and a.ciks.strip() != "ALL": raise SystemExit("--ciks is empty; give CIKs or ALL")
 forms = [x.strip() for x in a.forms.split(",") if x.strip()]

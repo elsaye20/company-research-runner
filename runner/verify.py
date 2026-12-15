@@ -9,6 +9,7 @@ Checks:
     Documents without those tags: identity rests on SEC's archive path (CIK/accession) + exact size, stated as such.
 """
 import re, io, datetime, html, html.parser
+import pypdf                                    # at the top: a missing library stops the run, never marks a document failed
 
 MONTHS = {m: i for i, m in enumerate(["january", "february", "march", "april", "may", "june", "july", "august",
                                       "september", "october", "november", "december"], 1)}
@@ -86,7 +87,6 @@ def verify_document(body, filename, doc_type, content_length, index_size, cik, p
     out.append(f"type {kind}")
     if kind == "pdf":
         try:
-            import pypdf
             pages = len(pypdf.PdfReader(io.BytesIO(body)).pages)
             if pages < 1: return False, "pdf has no pages"
             out.append(f"pdf opens, {pages} pages")

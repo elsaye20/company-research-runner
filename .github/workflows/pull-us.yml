@@ -4,8 +4,8 @@ on:
   workflow_dispatch:
     inputs:
       ciks:
-        description: "Comma-separated CIKs (empty = whole expected list; use for the pilot)"
-        default: ""
+        description: "Comma-separated CIKs, or ALL for the whole expected list"
+        required: true
       limit:
         description: "Max filings this run (0 = no limit)"
         default: "0"
@@ -30,8 +30,10 @@ jobs:
       - run: pip install google-api-python-client google-auth
       - name: SEC bulk submissions
         run: python -I runner/fetch_sec_bulk.py submissions.zip "$RUNNER_TEMP/sec"
+      - name: Restore the last database copy
+        run: python -I runner/restore_db.py "$RUNNER_TEMP/pull.sqlite"
       - name: Expected list
-        run: python -I runner/build_expected_us.py "$RUNNER_TEMP/sec/submissions.zip" "$RUNNER_TEMP/pull.sqlite"
+        run: python -I runner/build_expected_us.py "$RUNNER_TEMP/sec/submissions.zip" "$RUNNER_TEMP/pull.sqlite" --ciks "${{ inputs.ciks }}"
       - name: Fetch
         run: |
           python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "${{ inputs.ciks }}" --limit "${{ inputs.limit }}" --minutes "${{ inputs.minutes }}"

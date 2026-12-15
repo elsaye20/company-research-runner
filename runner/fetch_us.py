@@ -2,9 +2,9 @@
 
 Storage backends: 'local:<dir>' (tests) or 'drive' (OAuth drive.file; see drive_store.py).
 A document reaches 'stored' only when the stored copy's checksum equals the downloaded bytes' MD5.
-Usage: python -I fetch_us.py <pull.sqlite> <store> [--ciks 320193,789019] [--limit N] [--minutes M]
+Usage: python -I fetch_us.py <pull.sqlite> <store> --ciks 320193,789019|ALL [--limit N] [--minutes M]
 """
-import sys, os, re, json, time, hashlib, argparse, datetime, urllib.request, urllib.error
+import sys, os, re, json, time, hashlib, argparse, datetime, http.client, urllib.request, urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import db
 from sec_ua import sec_user_agent, assert_sec_host
@@ -13,7 +13,7 @@ from verify import verify_document
 
 ap = argparse.ArgumentParser()
 ap.add_argument("dbpath"); ap.add_argument("store")
-ap.add_argument("--ciks", default=""); ap.add_argument("--limit", type=int, default=0)
+ap.add_argument("--ciks", required=True); ap.add_argument("--limit", type=int, default=0)
 ap.add_argument("--minutes", type=float, default=330)
 ap.add_argument("--forms", default="")                         # tests only: restrict to these forms          # stop well inside the 6-hour Actions job limit
 a = ap.parse_args()
@@ -37,11 +37,15 @@ def sec_get(url):
     if w > 0: time.sleep(w)
     _last[0] = time.time()
     req = urllib.request.Request(url, headers=UA)
-    try:
-        with urllib.request.urlopen(req, timeout=120) as r:
-            return r.status, r.headers.get("Content-Type", ""), r.headers.get("Content-Length"), r.read()
-    except urllib.error.HTTPError as e:
-        return e.code, e.headers.get("Content-Type", "") if e.headers else "", None, b""
+    for i in range(4):                                           # network errors: retry, then report as HTTP 599
+        try:
+            with urllib.request.urlopen(req, timeout=120) as r:
+                return r.status, r.headers.get("Content-Type", ""), r.headers.get("Content-Length"), r.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.headers.get("Content-Type", "") if e.headers else "", None, b""
+        except (OSError, http.client.HTTPException):
+            time.sleep(5 * (i + 1)); _last[0] = time.time()
+    return 599, "", None, b""
 
 # SEC's CDN appends one bot-management <script> tag to every HTML response (observed 29 Nov 2026: 110 bytes,
 # src is a random path). The archived original is the response minus exactly that one tag; the result must then
@@ -107,7 +111,7 @@ def fetch_document(d):
                 (st, len(body), md5, sha, len(raw), hashlib.md5(raw).hexdigest(), transform, ctype, db.now(), db.now(), did))
     if st != 200:
         con.execute("UPDATE document SET status='failed', reason_code=?, retry_after=? WHERE id=?",
-                    (f"HTTP {st}", retry_date(1 if st in (429, 500, 502, 503, 504) else 30), did)); bump("doc_http_fail"); return
+                    (f"HTTP {st}", retry_date(1 if st in (429, 500, 502, 503, 504, 599) else 30), did)); bump("doc_http_fail"); return
     con.execute("UPDATE document SET status='downloaded' WHERE id=?", (did,))
     ok, result = verify_document(body, fn, typ, None, isz, cik, period)
     if transform: result = transform + "; " + result
@@ -126,7 +130,8 @@ def fetch_document(d):
 
 deadline = time.time() + a.minutes * 60
 today = datetime.date.today().isoformat()
-cik_filter = [int(x) for x in a.ciks.split(",") if x.strip()]
+cik_filter = [] if a.ciks.strip() == "ALL" else [int(x) for x in a.ciks.split(",") if x.strip()]
+if not cik_filter and a.ciks.strip() != "ALL": raise SystemExit("--ciks is empty; give CIKs or ALL")
 forms = [x.strip() for x in a.forms.split(",") if x.strip()]
 where_form = f" AND form IN ({','.join('?'*len(forms))})" if forms else ""
 where_cik = f" AND id IN (SELECT filing_id FROM filing_company WHERE cik IN ({','.join('?'*len(cik_filter))}))" if cik_filter else ""

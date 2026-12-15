@@ -2,13 +2,18 @@
 
 Every filing of an in-scope company in the window gets one row: pulled classes with pull=1,
 everything else with pull=0 and a 'not pulled' reason (D-004). Idempotent: re-running adds new filings only.
-Usage: python -I build_expected_us.py <submissions.zip> <pull.sqlite> [as_of=YYYY-MM-DD]
+Usage: python -I build_expected_us.py <submissions.zip> <pull.sqlite> [as_of=YYYY-MM-DD] [--ciks 320193,789019|ALL]
 """
 import sys, os, json, zipfile, datetime, collections
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import db
 from us_rules import ANNUAL, ABS_FORMS, ABS_SIC, WINDOW_YEARS, classify_filing
 
+only = set()
+if "--ciks" in sys.argv:
+    i = sys.argv.index("--ciks"); v = sys.argv[i + 1].strip(); del sys.argv[i:i + 2]
+    only = set() if v == "ALL" else {int(x) for x in v.split(",") if x.strip()}
+    if not only and v != "ALL": raise SystemExit("--ciks is empty; give CIKs or ALL")
 zpath, dbpath = sys.argv[1], sys.argv[2]
 as_of = datetime.date.fromisoformat(sys.argv[3]) if len(sys.argv) > 3 else datetime.date.today()
 SINCE = as_of.replace(year=as_of.year - WINDOW_YEARS).isoformat()
@@ -24,7 +29,10 @@ def rows_of(b):
     return [{c: (b[c][i] if c in b else None) for c in COLS} for i in range(n)]
 
 ts = db.now()
+missing = [c for c in only if f"CIK{c:010d}.json" not in names]
+if missing: raise SystemExit(f"not in submissions.zip: {missing}")
 for nm in sorted(x for x in names if x.startswith("CIK") and "-submissions-" not in x):
+    if only and int(nm[3:13]) not in only: continue
     s = json.loads(z.read(nm))
     rec = rows_of(s["filings"]["recent"])
     for f in s["filings"].get("files", []):

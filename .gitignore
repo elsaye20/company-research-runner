@@ -36,3 +36,8 @@ __pycache__/
 .venv/
 # scratch
 scratch/
+
+# Public consent-screen pages only (GitHub Pages, no data)
+!docs/index.html
+!docs/privacy.html
+!docs/terms.html

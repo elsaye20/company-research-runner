@@ -1,0 +1,39 @@
+name: pull-us
+# Manual start only. No schedule: a recurring job needs the owner's approval.
+on:
+  workflow_dispatch:
+    inputs:
+      ciks:
+        description: "Comma-separated CIKs (empty = whole expected list; use for the pilot)"
+        default: ""
+      limit:
+        description: "Max filings this run (0 = no limit)"
+        default: "0"
+      minutes:
+        description: "Stop after this many minutes (job limit is 6 h)"
+        default: "330"
+concurrency: pull-us
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+      GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+      GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+      GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+      RUNNER: github-actions
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.12" }
+      - run: pip install google-api-python-client google-auth
+      - name: SEC bulk submissions
+        run: python -I runner/fetch_sec_bulk.py submissions.zip "$RUNNER_TEMP/sec"
+      - name: Expected list
+        run: python -I runner/build_expected_us.py "$RUNNER_TEMP/sec/submissions.zip" "$RUNNER_TEMP/pull.sqlite"
+      - name: Fetch
+        run: python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "${{ inputs.ciks }}" --limit "${{ inputs.limit }}" --minutes "${{ inputs.minutes }}"
+      - name: Copy database to Drive
+        if: always()
+        run: python -I runner/upload_db.py "$RUNNER_TEMP/pull.sqlite"

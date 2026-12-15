@@ -43,6 +43,8 @@ def sec_get(url):
             with urllib.request.urlopen(req, timeout=120) as r:
                 return r.status, r.headers.get("Content-Type", ""), r.headers.get("Content-Length"), r.read()
         except urllib.error.HTTPError as e:
+            if e.code in (429, 500, 502, 503, 504) and i < 3:    # SEC's servers fail briefly now and then (pilot: 99 of 36,500 requests)
+                time.sleep(5 * (i + 1)); _last[0] = time.time(); continue
             return e.code, e.headers.get("Content-Type", "") if e.headers else "", None, b""
         except (OSError, http.client.HTTPException):
             time.sleep(5 * (i + 1)); _last[0] = time.time()

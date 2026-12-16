@@ -8,12 +8,13 @@ import sys, os, re, json, time, hashlib, argparse, datetime, http.client, collec
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import db
 from sec_ua import sec_user_agent, assert_sec_host
-from us_rules import keep_document
+from us_rules import keep_document, IMAGE_LATER
 from verify import verify_document
 
 ap = argparse.ArgumentParser()
 ap.add_argument("dbpath"); ap.add_argument("store")
 ap.add_argument("--ciks", required=True); ap.add_argument("--retry-now", action="store_true")             # retry failed documents before their retry date
+ap.add_argument("--images", action="store_true")                # second pass; without it documents only
 ap.add_argument("--limit", type=int, default=0)
 ap.add_argument("--minutes", type=float, default=330)
 ap.add_argument("--forms", default="")                         # tests only: restrict to these forms
@@ -38,6 +39,12 @@ if a.fake_stop_after:                                            # tests: simula
 
 con = db.connect(a.dbpath)
 run_id = db.start_run(con, "fetch_us", os.environ.get("RUNNER", "local"))
+if a.images:                                                     # second pass: take back the deferred images
+    con.execute("UPDATE filing SET status='indexed' WHERE status='done' AND id IN (SELECT filing_id FROM document WHERE not_pulled_reason=?)", (IMAGE_LATER,))
+    con.execute("UPDATE document SET pull=1, status='expected', not_pulled_reason=NULL WHERE not_pulled_reason=?", (IMAGE_LATER,))
+else:                                                            # rows listed by an earlier run with images on
+    con.execute("UPDATE document SET pull=0, status='not pulled', not_pulled_reason=? WHERE pull=1 AND status!='stored' AND upper(doc_type)='GRAPHIC'", (IMAGE_LATER,))
+con.commit()
 UA = {"User-Agent": sec_user_agent(), "Accept-Encoding": "identity"}
 MIN_GAP = 0.125                                                  # <= 8 requests per second (SEC limit 10)
 _last = [0.0]
@@ -95,7 +102,7 @@ def index_filing(f):
     for typ, seq, fn, desc in docs:
         typ, fn = typ.strip(), fn.strip()
         is_primary = (fn == primary)
-        keep, why = keep_document(None, form, items, typ, is_primary)
+        keep, why = keep_document(None, form, items, typ, is_primary, a.images)
         if keep and form in ("8-K", "8-K/A") and not has_ex99 and \
            not ({x.strip() for x in (items or "").split(",")} & {"2.02", "1.01", "2.01", "5.02"}):
             keep, why = False, "8-K 7.01/8.01 without an EX-99 exhibit"

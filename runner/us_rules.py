@@ -26,6 +26,9 @@ DATA_ONLY = {"3", "3/A", "4", "4/A", "5", "5/A", "13F-HR", "13F-HR/A", "13F-NT"}
 # exhibits kept (by SEC's own <TYPE> field); everything else in a pulled filing is listed, not downloaded
 KEEP_EXHIBIT_PREFIX = ("EX-99", "EX-21", "EX-13", "EX-96")
 
+# documents first, images in a second pass: the reason on a deferred image row, so the second pass can find it
+IMAGE_LATER = "image: second pass"
+
 
 def classify_filing(form, items):
     """-> (learn_class, pull 0/1, not_pulled_reason)."""
@@ -45,7 +48,7 @@ def classify_filing(form, items):
     return "other", 0, "exists, not pulled: low learning value"
 
 
-def keep_document(filing_class, form, items, doc_type, is_primary):
+def keep_document(filing_class, form, items, doc_type, is_primary, images=False):
     """Document-level rule after the filing index is read."""
     t = (doc_type or "").upper()
     if is_primary:
@@ -53,5 +56,5 @@ def keep_document(filing_class, form, items, doc_type, is_primary):
     if t.startswith(KEEP_EXHIBIT_PREFIX):
         return True, None
     if t == "GRAPHIC":                      # images shown inside the filing's pages (D-019)
-        return True, None
+        return (True, None) if images else (False, IMAGE_LATER)
     return False, "exhibit type not on allow-list"

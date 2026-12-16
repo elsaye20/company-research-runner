@@ -44,6 +44,13 @@ jobs:
       GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
       GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
       RUNNER: github-actions
+      # inputs go to the shell as variables, never pasted into a script line
+      IN_CIKS: ${{ inputs.ciks }}
+      IN_LIMIT: ${{ inputs.limit }}
+      IN_MINUTES: ${{ inputs.minutes }}
+      IN_MAX_ITEMS: ${{ inputs.max_items }}
+      IN_ITEMS_BASELINE: ${{ inputs.items_baseline }}
+      IN_IMAGES: ${{ inputs.images }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -56,11 +63,11 @@ jobs:
       - name: Reserve this run's database copy (lands even if Drive refuses new items later)
         run: python -I runner/reserve_db.py "$RUNNER_TEMP/dbcopy.id"
       - name: Expected list
-        run: python -I runner/build_expected_us.py "$RUNNER_TEMP/sec/submissions.zip" "$RUNNER_TEMP/pull.sqlite" --ciks "${{ inputs.ciks }}"
+        run: python -I runner/build_expected_us.py "$RUNNER_TEMP/sec/submissions.zip" "$RUNNER_TEMP/pull.sqlite" --ciks "$IN_CIKS"
       - name: Fetch
         id: fetch
         run: |
-          python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "${{ inputs.ciks }}" --limit "${{ inputs.limit }}" --minutes "${{ inputs.minutes }}" --max-items "${{ inputs.max_items }}" --items-baseline "${{ inputs.items_baseline }}" ${{ inputs.retry_now && '--retry-now' || '' }} ${{ inputs.images && '--images' || '' }}
+          python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "$IN_CIKS" --limit "$IN_LIMIT" --minutes "$IN_MINUTES" --max-items "$IN_MAX_ITEMS" --items-baseline "$IN_ITEMS_BASELINE" ${{ inputs.retry_now && '--retry-now' || '' }} ${{ inputs.images && '--images' || '' }}
       - name: Copy database to Drive
         if: always()
         run: python -I runner/upload_db.py "$RUNNER_TEMP/pull.sqlite" "$RUNNER_TEMP/dbcopy.id"
@@ -69,5 +76,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run pull-us.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f ciks="${{ inputs.ciks }}" -f limit="${{ inputs.limit }}" -f minutes="${{ inputs.minutes }}" -f chain=true -f max_items="${{ inputs.max_items }}" -f items_baseline="${{ inputs.items_baseline }}" -f images="${{ inputs.images }}"
+          gh workflow run pull-us.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f ciks="$IN_CIKS" -f limit="$IN_LIMIT" -f minutes="$IN_MINUTES" -f chain=true -f max_items="$IN_MAX_ITEMS" -f items_baseline="$IN_ITEMS_BASELINE" -f images="$IN_IMAGES"
           echo "next run queued"

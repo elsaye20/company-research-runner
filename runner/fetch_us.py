@@ -16,13 +16,25 @@ ap.add_argument("dbpath"); ap.add_argument("store")
 ap.add_argument("--ciks", required=True); ap.add_argument("--retry-now", action="store_true")             # retry failed documents before their retry date
 ap.add_argument("--limit", type=int, default=0)
 ap.add_argument("--minutes", type=float, default=330)
-ap.add_argument("--forms", default="")                         # tests only: restrict to these forms          # stop well inside the 6-hour Actions job limit
+ap.add_argument("--forms", default="")                         # tests only: restrict to these forms
+ap.add_argument("--max-items", type=int, default=4_500_000)     # D-027: pause for the owner before Drive's reported ~5 M item cap
+ap.add_argument("--items-baseline", type=int, default=0)        # items in the account that this pull did not create
+ap.add_argument("--min-free-gb", type=float, default=100)       # keep room for database copies and other jobs
+ap.add_argument("--fake-stop-after", type=int, default=0)       # tests only: the Nth upload raises DriveStop
 a = ap.parse_args()
 
+from drive_store import DriveStop
 if a.store.startswith("local:"):
     from local_store import LocalStore as Store; store = Store(a.store[6:])
 else:
     from drive_store import DriveStore as Store; store = Store()
+if a.fake_stop_after:                                            # tests: simulate Drive refusing for quota
+    _real_put, _n = store.put, [0]
+    def _fake_put(rel, body):
+        _n[0] += 1
+        if _n[0] >= a.fake_stop_after: raise DriveStop("Drive refused: storageQuotaExceeded (HTTP 403) [simulated]")
+        return _real_put(rel, body)
+    store.put = _fake_put
 
 con = db.connect(a.dbpath)
 run_id = db.start_run(con, "fetch_us", os.environ.get("RUNNER", "local"))
@@ -132,6 +144,8 @@ def finish_upload():
     fut, did, p, md5 = pending.popleft()
     try:
         sid, smd5 = fut.result()
+    except DriveStop as e:                                       # document stays 'verified': the next run stores it
+        stop[0] = stop[0] or str(e); bump("doc_store_stopped"); return
     except Exception as e:
         con.execute("UPDATE document SET status='failed', reason_code=?, retry_after=? WHERE id=?",
                     (f"store: {type(e).__name__}: {str(e)[:150]}", retry_date(1), did)); bump("doc_store_error")
@@ -143,6 +157,38 @@ def finish_upload():
     con.execute("UPDATE document SET status='stored', drive_id=?, drive_md5=?, path=?, reason_code=NULL, retry_after=NULL, updated_at=? WHERE id=?",
                 (sid, smd5, p, db.now(), did)); bump("doc_stored")
 
+def items_pulled():
+    """Drive items this pull created: stored files + one folder per filing, per (company, form), per company, + database copies."""
+    f, ff, fc, c = con.execute("""SELECT count(*), count(DISTINCT d.filing_id), count(DISTINCT f.cik||'/'||f.form), count(DISTINCT f.cik)
+                                  FROM document d JOIN filing f ON f.id=d.filing_id WHERE d.status='stored'""").fetchone()
+    dbc = con.execute("SELECT count(*) FROM run WHERE kind='fetch_us'").fetchone()[0]
+    return f, ff + fc + c + 2 + dbc
+
+def facts(why):
+    """One line for the owner: what is on Drive now and how fast it grows."""
+    files, folders = items_pulled()
+    b = con.execute("SELECT coalesce(sum(bytes),0) FROM document WHERE status='stored'").fetchone()[0]
+    runs = con.execute("SELECT count(*) FROM run WHERE kind='fetch_us' AND outcome NOT IN ('running')").fetchone()[0] or 1
+    left = con.execute("SELECT count(*) FROM filing WHERE pull=1 AND status!='done'").fetchone()[0]
+    q = {}
+    try: q = store.quota() if hasattr(store, "quota") else {}
+    except Exception as e: q = {"error": type(e).__name__}
+    line = dict(why=why, files=files, folders=folders, items_pulled=files + folders, items_baseline=a.items_baseline,
+                bytes=b, files_per_run=round(files / runs), filings_left=left, drive=q)
+    print("FACTS", json.dumps(line)); return line
+
+stop = [None]
+def guard():
+    """Stop before the limits rather than at them (D-027)."""
+    files, folders = items_pulled()
+    if files + folders + a.items_baseline >= a.max_items:
+        return f"item guard: {files + folders} pulled + {a.items_baseline} baseline >= {a.max_items}"
+    if hasattr(store, "quota"):
+        q = store.quota()
+        if q["limit"] is not None and q["limit"] - q["usage"] < a.min_free_gb * 1e9:
+            return f"storage guard: {(q['limit'] - q['usage']) / 1e9:.0f} GB free < {a.min_free_gb:.0f} GB"
+    return None
+
 WORKERS, MAX_PENDING, BATCH = 6, 24, 25                          # parallel uploads; documents held in memory; filings per commit
 pool = concurrent.futures.ThreadPoolExecutor(WORKERS); pending = collections.deque(); batch = []
 
@@ -152,6 +198,7 @@ def finish_batch():
         if not con.execute("SELECT count(*) FROM document WHERE filing_id=? AND pull=1 AND status!='stored'", (fid,)).fetchone()[0]:
             con.execute("UPDATE filing SET status='done', updated_at=? WHERE id=?", (db.now(), fid))
     batch.clear(); con.commit()
+    if not stop[0]: stop[0] = guard()
 
 deadline = time.time() + a.minutes * 60
 today = "9999-12-31" if a.retry_now else datetime.date.today().isoformat()
@@ -167,8 +214,10 @@ q = f"""SELECT id, cik, accession, form, items, primary_doc, status FROM filing
               {where_cik}{where_form} ORDER BY filing_date DESC"""
 if a.limit: q += f" LIMIT {a.limit}"
 outcome = "ok"
+stop[0] = guard()
 try:
-    for f in con.execute(q, [today, today] + cik_filter + forms).fetchall():
+    for f in ([] if stop[0] else con.execute(q, [today, today] + cik_filter + forms).fetchall()):
+        if stop[0]: break
         if time.time() > deadline: outcome = "time limit (will resume)"; break
         if f[6] != "indexed" and not index_filing(f[:6]): continue
         docs = con.execute("""SELECT d.id, d.url, d.filename, d.seq, d.index_size, d.doc_type, f.cik, f.form, f.report_date, f.accession, f.filing_date
@@ -179,7 +228,15 @@ try:
         batch.append(f[0])
         if len(batch) >= BATCH: finish_batch()
     finish_batch()
+    if stop[0]: outcome = "STOP: " + stop[0]
 except Exception as e:
     outcome = f"error: {type(e).__name__}: {str(e)[:200]}"; raise
 finally:
     con.commit(); db.end_run(con, run_id, outcome, ct); print(outcome, json.dumps(ct))
+    if os.environ.get("GITHUB_OUTPUT"):
+        with open(os.environ["GITHUB_OUTPUT"], "a") as gh:
+            gh.write(f"outcome={'stop' if outcome.startswith('STOP') else 'resume' if outcome.startswith('time limit') else outcome.split(':')[0]}\n")
+            gh.write(f"stored={ct.get('doc_stored', 0)}\n")
+facts(outcome)                                                   # every run: the growth numbers the owner asked for
+pool.shutdown(wait=True)
+if outcome.startswith("STOP"): sys.exit(3)

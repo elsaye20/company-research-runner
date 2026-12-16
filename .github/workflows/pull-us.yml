@@ -12,11 +12,24 @@ on:
       minutes:
         description: "Stop after this many minutes (job limit is 6 h)"
         default: "330"
+      chain:
+        description: "When this run ends on its time limit, start the next run itself (D-027 queue). Stops on a Drive stop, an error, no progress, or nothing left."
+        type: boolean
+        default: false
+      max_items:
+        description: "Pause the queue when items this pull created + baseline reach this (Drive's reported cap is ~5 M)"
+        default: "4500000"
+      items_baseline:
+        description: "Items already in the account that this pull did not create"
+        default: "0"
       retry_now:
         description: "Retry failed documents before their retry date"
         type: boolean
         default: false
 concurrency: pull-us
+permissions:
+  contents: read
+  actions: write          # only so a chained run can start the next one
 jobs:
   pull:
     runs-on: ubuntu-latest
@@ -36,11 +49,21 @@ jobs:
         run: python -I runner/fetch_sec_bulk.py submissions.zip "$RUNNER_TEMP/sec"
       - name: Restore the last database copy
         run: python -I runner/restore_db.py "$RUNNER_TEMP/pull.sqlite"
+      - name: Reserve this run's database copy (lands even if Drive refuses new items later)
+        run: python -I runner/reserve_db.py "$RUNNER_TEMP/dbcopy.id"
       - name: Expected list
         run: python -I runner/build_expected_us.py "$RUNNER_TEMP/sec/submissions.zip" "$RUNNER_TEMP/pull.sqlite" --ciks "${{ inputs.ciks }}"
       - name: Fetch
+        id: fetch
         run: |
-          python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "${{ inputs.ciks }}" --limit "${{ inputs.limit }}" --minutes "${{ inputs.minutes }}" ${{ inputs.retry_now && '--retry-now' || '' }}
+          python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "${{ inputs.ciks }}" --limit "${{ inputs.limit }}" --minutes "${{ inputs.minutes }}" --max-items "${{ inputs.max_items }}" --items-baseline "${{ inputs.items_baseline }}" ${{ inputs.retry_now && '--retry-now' || '' }}
       - name: Copy database to Drive
         if: always()
-        run: python -I runner/upload_db.py "$RUNNER_TEMP/pull.sqlite"
+        run: python -I runner/upload_db.py "$RUNNER_TEMP/pull.sqlite" "$RUNNER_TEMP/dbcopy.id"
+      - name: Queue the next run
+        if: success() && inputs.chain && steps.fetch.outputs.outcome == 'resume' && steps.fetch.outputs.stored != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh workflow run pull-us.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f ciks="${{ inputs.ciks }}" -f limit="${{ inputs.limit }}" -f minutes="${{ inputs.minutes }}" -f chain=true -f max_items="${{ inputs.max_items }}" -f items_baseline="${{ inputs.items_baseline }}"
+          echo "next run queued"

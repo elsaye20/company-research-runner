@@ -41,3 +41,6 @@ scratch/
 !docs/index.html
 !docs/privacy.html
 !docs/terms.html
+
+# Hash-locked packages for pull-us (no data)
+!requirements.txt

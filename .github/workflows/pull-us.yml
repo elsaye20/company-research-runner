@@ -38,11 +38,8 @@ jobs:
   pull:
     runs-on: ubuntu-latest
     timeout-minutes: 355
+    # secrets go only to the steps that use them (N5-1): SEC_USER_AGENT to the SEC steps, GDRIVE_* to the Drive steps
     env:
-      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
-      GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
-      GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
-      GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
       RUNNER: github-actions
       # inputs go to the shell as variables, never pasted into a script line
       IN_CIKS: ${{ inputs.ciks }}
@@ -51,30 +48,51 @@ jobs:
       IN_MAX_ITEMS: ${{ inputs.max_items }}
       IN_ITEMS_BASELINE: ${{ inputs.items_baseline }}
       IN_IMAGES: ${{ inputs.images }}
+      IN_RETRY_NOW: ${{ inputs.retry_now }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with: { python-version: "3.12" }
-      - run: pip install google-api-python-client google-auth pypdf
+      - name: Install pinned packages (hash-checked; requirements.txt)
+        run: pip install --require-hashes -r requirements.txt
       - name: SEC bulk submissions
+        env:
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: python -I runner/fetch_sec_bulk.py submissions.zip "$RUNNER_TEMP/sec"
       - name: Restore the last database copy
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
         run: python -I runner/restore_db.py "$RUNNER_TEMP/pull.sqlite"
       - name: Reserve this run's database copy (lands even if Drive refuses new items later)
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
         run: python -I runner/reserve_db.py "$RUNNER_TEMP/dbcopy.id"
       - name: Expected list
         run: python -I runner/build_expected_us.py "$RUNNER_TEMP/sec/submissions.zip" "$RUNNER_TEMP/pull.sqlite" --ciks "$IN_CIKS"
       - name: Fetch
         id: fetch
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: |
           python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "$IN_CIKS" --limit "$IN_LIMIT" --minutes "$IN_MINUTES" --max-items "$IN_MAX_ITEMS" --items-baseline "$IN_ITEMS_BASELINE" ${{ inputs.retry_now && '--retry-now' || '' }} ${{ inputs.images && '--images' || '' }}
       - name: Copy database to Drive
         if: always()
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
         run: python -I runner/upload_db.py "$RUNNER_TEMP/pull.sqlite" "$RUNNER_TEMP/dbcopy.id"
       - name: Queue the next run
         if: success() && inputs.chain && steps.fetch.outputs.outcome == 'resume' && steps.fetch.outputs.stored != '0'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run pull-us.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f ciks="$IN_CIKS" -f limit="$IN_LIMIT" -f minutes="$IN_MINUTES" -f chain=true -f max_items="$IN_MAX_ITEMS" -f items_baseline="$IN_ITEMS_BASELINE" -f images="$IN_IMAGES"
+          gh workflow run pull-us.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f ciks="$IN_CIKS" -f limit="$IN_LIMIT" -f minutes="$IN_MINUTES" -f chain=true -f max_items="$IN_MAX_ITEMS" -f items_baseline="$IN_ITEMS_BASELINE" -f images="$IN_IMAGES" -f retry_now="$IN_RETRY_NOW"
           echo "next run queued"

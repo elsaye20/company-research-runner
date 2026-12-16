@@ -30,6 +30,14 @@ KEEP_EXHIBIT_PREFIX = ("EX-99", "EX-21", "EX-13", "EX-96")
 IMAGE_LATER = "image: second pass"
 
 
+def primary_name(primary_doc):
+    """File name of a primary document as the filing index writes it. SEC's submissions list names an XML-form primary
+    by its rendered view, e.g. xslSCHEDULE_13D_X01/primary_doc.xml; the filing index names the file primary_doc.xml."""
+    p = primary_doc or ""
+    folder, sep, name = p.partition("/")
+    return name if sep and folder.startswith("xsl") else p
+
+
 def classify_filing(form, items):
     """-> (learn_class, pull 0/1, not_pulled_reason)."""
     its = {x.strip() for x in (items or "").split(",") if x.strip()}

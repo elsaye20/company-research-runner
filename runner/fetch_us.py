@@ -8,7 +8,7 @@ import sys, os, re, json, time, hashlib, argparse, datetime, http.client, collec
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import db
 from sec_ua import sec_user_agent, assert_sec_host
-from us_rules import keep_document, IMAGE_LATER
+from us_rules import keep_document, primary_name, IMAGE_LATER
 from verify import verify_document
 
 ap = argparse.ArgumentParser()
@@ -44,6 +44,12 @@ if a.images:                                                     # second pass: 
     con.execute("UPDATE document SET pull=1, status='expected', not_pulled_reason=NULL WHERE not_pulled_reason=?", (IMAGE_LATER,))
 else:                                                            # rows listed by an earlier run with images on
     con.execute("UPDATE document SET pull=0, status='not pulled', not_pulled_reason=? WHERE pull=1 AND status!='stored' AND upper(doc_type)='GRAPHIC'", (IMAGE_LATER,))
+# US-13D: earlier runs did not match an XML-form primary (xsl.../name) and left it unpulled; take those rows back (idempotent)
+for did, fid, fn, primary in con.execute("""SELECT d.id, f.id, d.filename, f.primary_doc FROM document d JOIN filing f ON f.id=d.filing_id
+        WHERE f.pull=1 AND f.primary_doc LIKE 'xsl%/%' AND d.pull=0""").fetchall():
+    if fn != primary_name(primary): continue
+    con.execute("UPDATE document SET pull=1, status='expected', not_pulled_reason=NULL, updated_at=? WHERE id=?", (db.now(), did))
+    con.execute("UPDATE filing SET status='indexed', updated_at=? WHERE id=? AND status='done'", (db.now(), fid))
 con.commit()
 UA = {"User-Agent": sec_user_agent(), "Accept-Encoding": "identity"}
 MIN_GAP = 0.125                                                  # <= 8 requests per second (SEC limit 10)
@@ -101,7 +107,7 @@ def index_filing(f):
     has_ex99 = any(t.strip().upper().startswith("EX-99") for t, _, _, _ in docs)
     for typ, seq, fn, desc in docs:
         typ, fn = typ.strip(), fn.strip()
-        is_primary = (fn == primary)
+        is_primary = (fn == primary_name(primary))
         keep, why = keep_document(None, form, items, typ, is_primary, a.images)
         if keep and form in ("8-K", "8-K/A") and not has_ex99 and \
            not ({x.strip() for x in (items or "").split(",")} & {"2.02", "1.01", "2.01", "5.02"}):

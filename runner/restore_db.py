@@ -6,4 +6,9 @@ from drive_store import DriveStore
 
 if os.path.exists(sys.argv[1]):
     raise SystemExit("refusing to overwrite an existing database")
-print("restored:", DriveStore().restore_latest_db(sys.argv[1]) or "none (first run)")
+from drive_store import NoUsableCopy
+try:
+    name = DriveStore().restore_latest_db(sys.argv[1])
+except NoUsableCopy as e:
+    raise SystemExit(f"STOP, no chain: {e}")   # non-zero: the workflow must not start from an empty database
+print("restored:", name or "none (_db is empty: first run)")

@@ -65,6 +65,10 @@ def stop_reason(e):
     return None
 
 
+class NoUsableCopy(RuntimeError):
+    """Database copies exist on Drive but none can be used."""
+
+
 def _x(req):
     """Execute a Drive request; quota and item-limit refusals become DriveStop."""
     try:
@@ -163,16 +167,29 @@ class DriveStore:
         return f["md5Checksum"]
 
     def restore_latest_db(self, dest):
-        """Download the newest _db/pull_*.sqlite copy, checked against Drive's MD5. Returns its name, or None if there is none."""
+        """Download the newest usable _db/pull_*.sqlite copy, checked against Drive's MD5.
+        Returns its name, or None only when _db holds no file at all (a true first run).
+        Raises NoUsableCopy when copies exist but none is usable (all empty or failing their MD5), so no run chains from nothing."""
         parent = self._folder(self.root, "_db")
-        r = self.svc.files().list(q=f"'{parent}' in parents and trashed = false and name contains 'pull_'",
-                                  orderBy="name desc", pageSize=5, fields="files(id,name,md5Checksum,size)").execute(num_retries=5)
-        hits = [h for h in r.get("files", []) if int(h.get("size", 0)) > 0]   # skip a reserved copy left empty
-        if not hits:
+        files, tok = [], None
+        while True:   # page through every copy: a run of empty reserves must not hide an older good copy
+            r = self.svc.files().list(q=f"'{parent}' in parents and trashed = false", orderBy="name desc", pageSize=100,
+                                      pageToken=tok, fields="nextPageToken,files(id,name,md5Checksum,size)").execute(num_retries=5)
+            files += r.get("files", [])
+            tok = r.get("nextPageToken")
+            if not tok:
+                break
+        if not files:
             return None
-        body = self.svc.files().get_media(fileId=hits[0]["id"]).execute(num_retries=5)
-        if hashlib.md5(body).hexdigest() != hits[0]["md5Checksum"]:
-            raise RuntimeError(f"database copy {hits[0]['name']} does not match Drive's MD5")
-        with open(dest, "wb") as f:
-            f.write(body)
-        return hits[0]["name"]
+        copies = sorted((h for h in files if h["name"].startswith("pull_")), key=lambda h: h["name"], reverse=True)
+        bad = []
+        for h in copies:
+            if int(h.get("size", 0)) <= 0:
+                bad.append(h["name"] + " (empty)"); continue
+            body = self.svc.files().get_media(fileId=h["id"]).execute(num_retries=5)
+            if hashlib.md5(body).hexdigest() != h.get("md5Checksum"):
+                bad.append(h["name"] + " (MD5 differs)"); continue
+            with open(dest, "wb") as f:
+                f.write(body)
+            return h["name"]
+        raise NoUsableCopy(f"_db holds {len(files)} file(s) but no usable database copy: " + ", ".join(bad[:10]) + (" ..." if len(bad) > 10 else ""))

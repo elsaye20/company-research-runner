@@ -1,0 +1,8 @@
+# Audit F-01 (D131): weekly update PRs for the pinned actions (requirements.txt is hash-locked by hand; Dependabot alerts cover it); nothing merges without the owner.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3

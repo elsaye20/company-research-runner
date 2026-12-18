@@ -8,12 +8,13 @@ import sys, os, re, json, time, hashlib, argparse, datetime, http.client, collec
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import db
 from sec_ua import sec_user_agent, assert_sec_host
-from us_rules import keep_document, primary_name, apply_d036, apply_d037, EIGHTK_ALWAYS
+from us_rules import keep_document, primary_name, IMAGE_LATER
 from verify import verify_document
 
 ap = argparse.ArgumentParser()
 ap.add_argument("dbpath"); ap.add_argument("store")
 ap.add_argument("--ciks", required=True); ap.add_argument("--retry-now", action="store_true")             # retry failed documents before their retry date
+ap.add_argument("--images", action="store_true")                # second pass; without it documents only
 ap.add_argument("--limit", type=int, default=0)
 ap.add_argument("--minutes", type=float, default=330)
 ap.add_argument("--forms", default="")                         # tests only: restrict to these forms
@@ -38,8 +39,11 @@ if a.fake_stop_after:                                            # tests: simula
 
 con = db.connect(a.dbpath)
 run_id = db.start_run(con, "fetch_us", os.environ.get("RUNNER", "local"))
-print("D-036 rows set to not pulled:", json.dumps(apply_d036(con, db.now())))
-print("D-037 8-K filings added to the pull:", apply_d037(con, db.now()))
+if a.images:                                                     # second pass: take back the deferred images
+    con.execute("UPDATE filing SET status='indexed' WHERE status='done' AND id IN (SELECT filing_id FROM document WHERE not_pulled_reason=?)", (IMAGE_LATER,))
+    con.execute("UPDATE document SET pull=1, status='expected', not_pulled_reason=NULL WHERE not_pulled_reason=?", (IMAGE_LATER,))
+else:                                                            # rows listed by an earlier run with images on
+    con.execute("UPDATE document SET pull=0, status='not pulled', not_pulled_reason=? WHERE pull=1 AND status!='stored' AND upper(doc_type)='GRAPHIC'", (IMAGE_LATER,))
 # US-13D: earlier runs did not match an XML-form primary (xsl.../name) and left it unpulled; take those rows back (idempotent)
 for did, fid, fn, primary in con.execute("""SELECT d.id, f.id, d.filename, f.primary_doc FROM document d JOIN filing f ON f.id=d.filing_id
         WHERE f.pull=1 AND f.primary_doc LIKE 'xsl%/%' AND d.pull=0""").fetchall():
@@ -100,13 +104,13 @@ def index_filing(f):
     sizes = {i["name"]: int(i.get("size") or 0) for i in json.loads(jb)["directory"]["item"] if str(i.get("size", "")).isdigit()}
     hdr = hb.decode("latin-1").replace("&lt;", "<").replace("&gt;", ">")
     docs = HDR_DOC.findall(hdr)
-    has_ex99 = any(t.strip().upper().startswith("EX-99") and fn.strip() != primary_name(primary) for t, _, fn, _ in docs)
+    has_ex99 = any(t.strip().upper().startswith("EX-99") for t, _, _, _ in docs)
     for typ, seq, fn, desc in docs:
         typ, fn = typ.strip(), fn.strip()
         is_primary = (fn == primary_name(primary))
-        keep, why = keep_document(form, items, typ, is_primary, has_ex99)
+        keep, why = keep_document(None, form, items, typ, is_primary, a.images)
         if keep and form in ("8-K", "8-K/A") and not has_ex99 and \
-           not ({x.strip() for x in (items or "").split(",")} & EIGHTK_ALWAYS):
+           not ({x.strip() for x in (items or "").split(",")} & {"2.02", "1.01", "2.01", "5.02"}):
             keep, why = False, "8-K 7.01/8.01 without an EX-99 exhibit"
         con.execute("""INSERT OR IGNORE INTO document(filing_id,seq,doc_type,filename,description,index_size,url,pull,
                        not_pulled_reason,status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",

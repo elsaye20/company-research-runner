@@ -22,10 +22,6 @@ on:
       items_baseline:
         description: "Items already in the account that this pull did not create"
         default: "0"
-      images:
-        description: "Second pass: also pull the images (off = documents only)"
-        type: boolean
-        default: false
       retry_now:
         description: "Retry failed documents before their retry date"
         type: boolean
@@ -47,7 +43,6 @@ jobs:
       IN_MINUTES: ${{ inputs.minutes }}
       IN_MAX_ITEMS: ${{ inputs.max_items }}
       IN_ITEMS_BASELINE: ${{ inputs.items_baseline }}
-      IN_IMAGES: ${{ inputs.images }}
       IN_RETRY_NOW: ${{ inputs.retry_now }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -82,7 +77,7 @@ jobs:
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
         run: |
-          python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "$IN_CIKS" --limit "$IN_LIMIT" --minutes "$IN_MINUTES" --max-items "$IN_MAX_ITEMS" --items-baseline "$IN_ITEMS_BASELINE" ${{ inputs.retry_now && '--retry-now' || '' }} ${{ inputs.images && '--images' || '' }}
+          python -I runner/fetch_us.py "$RUNNER_TEMP/pull.sqlite" drive: --ciks "$IN_CIKS" --limit "$IN_LIMIT" --minutes "$IN_MINUTES" --max-items "$IN_MAX_ITEMS" --items-baseline "$IN_ITEMS_BASELINE" ${{ inputs.retry_now && '--retry-now' || '' }}
       - name: Copy database to Drive
         if: always()
         env:
@@ -95,5 +90,5 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh workflow run pull-us.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f ciks="$IN_CIKS" -f limit="$IN_LIMIT" -f minutes="$IN_MINUTES" -f chain=true -f max_items="$IN_MAX_ITEMS" -f items_baseline="$IN_ITEMS_BASELINE" -f images="$IN_IMAGES" -f retry_now="$IN_RETRY_NOW"
+          gh workflow run pull-us.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME" -f ciks="$IN_CIKS" -f limit="$IN_LIMIT" -f minutes="$IN_MINUTES" -f chain=true -f max_items="$IN_MAX_ITEMS" -f items_baseline="$IN_ITEMS_BASELINE" -f retry_now="$IN_RETRY_NOW"
           echo "next run queued"

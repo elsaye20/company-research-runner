@@ -149,19 +149,23 @@ class DriveStore:
         return {k: (int(q[k]) if k in q else None) for k in ("limit", "usage", "usageInDrive", "usageInDriveTrash")}
 
     def reserve(self, rel):
-        """Create an empty file now (while Drive has room) so a later fill() needs no new item."""
+        """Create an empty file now (while Drive has room) so a later fill() needs no new item. It is named
+        reserved_<name> until filled, so a run that dies leaves no empty file under a database copy's name."""
         parts = rel.split("/"); parent = self.root
         for d in parts[:-1]:
             parent = self._folder(parent, d)
-        return _x(self.svc.files().create(body={"name": parts[-1], "parents": [parent]}, fields="id"))["id"]
+        return _x(self.svc.files().create(body={"name": "reserved_" + parts[-1], "parents": [parent]}, fields="id"))["id"]
 
-    def fill(self, fid, body):
-        """Write the content of a file reserved by this same run (never one written before). Returns Drive's MD5."""
+    def fill(self, fid, body, rel):
+        """Write the content of a file reserved by this same run (never one written before) and give it its final name,
+        in one request. Returns Drive's MD5."""
+        if not body:
+            raise ValueError("refusing to write an empty file")
         cur = _x(self.svc.files().get(fileId=fid, fields="size"))
         if int(cur.get("size", 0)) != 0:
             raise RuntimeError("refusing to fill a file that already has content")
         media = MediaIoBaseUpload(io.BytesIO(body), mimetype="application/octet-stream", resumable=True)
-        f = _x(self.svc.files().update(fileId=fid, media_body=media, fields="md5Checksum,size"))
+        f = _x(self.svc.files().update(fileId=fid, body={"name": rel.split("/")[-1]}, media_body=media, fields="md5Checksum,size"))
         if f.get("md5Checksum") != hashlib.md5(body).hexdigest() or int(f.get("size", -1)) != len(body):
             raise RuntimeError("Drive check failed for the database copy")
         return f["md5Checksum"]

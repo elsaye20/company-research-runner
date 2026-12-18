@@ -5,11 +5,25 @@ import sys, os, datetime
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from drive_store import DriveStore, DriveStop
 
-p = sys.argv[1]; body = open(p, "rb").read(); s = DriveStore()
-rid = open(sys.argv[2]).read().split() if len(sys.argv) > 2 and os.path.exists(sys.argv[2]) else None
-if rid:
-    print("db copy", rid[1], s.fill(rid[0], body), "(reserved)")
-else:
-    name = "_db/pull_" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S") + ".sqlite"
-    fid, md5 = s.put(name, body)
-    print("db copy", name, md5)
+def read_db(p):
+    """The bytes of a database file. Refuses anything that is not a non-empty SQLite file, so no 0-byte copy is written."""
+    with open(p, "rb") as f:
+        body = f.read()
+    if not body.startswith(b"SQLite format 3\x00"):
+        raise SystemExit(f"refusing to copy: not a SQLite database ({len(body)} bytes)")
+    return body
+
+
+def main(argv, store=None):
+    body = read_db(argv[1]); s = store or DriveStore()
+    rid = open(argv[2]).read().split() if len(argv) > 2 and os.path.exists(argv[2]) else None
+    if rid:
+        print("db copy", rid[1], s.fill(rid[0], body, rid[1]), "(reserved)")
+    else:
+        name = "_db/pull_" + datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d_%H%M%S") + ".sqlite"
+        fid, md5 = s.put(name, body)
+        print("db copy", name, md5)
+
+
+if __name__ == "__main__":
+    main(sys.argv)

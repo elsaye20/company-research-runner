@@ -8,7 +8,7 @@ import sys, os, re, json, time, hashlib, argparse, datetime, http.client, collec
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import db
 from sec_ua import sec_user_agent, assert_sec_host
-from us_rules import keep_document, primary_name, IMAGE_LATER
+from us_rules import keep_document, primary_name, IMAGE_LATER, apply_d037, EIGHTK_ALWAYS, NO_EX99
 from verify import verify_document
 
 ap = argparse.ArgumentParser()
@@ -44,6 +44,7 @@ if a.images:                                                     # second pass: 
     con.execute("UPDATE document SET pull=1, status='expected', not_pulled_reason=NULL WHERE not_pulled_reason=?", (IMAGE_LATER,))
 else:                                                            # rows listed by an earlier run with images on
     con.execute("UPDATE document SET pull=0, status='not pulled', not_pulled_reason=? WHERE pull=1 AND status!='stored' AND upper(doc_type)='GRAPHIC'", (IMAGE_LATER,))
+print("D-037 8-Ks taken back (filings, documents):", apply_d037(con, db.now()))
 # US-13D: earlier runs did not match an XML-form primary (xsl.../name) and left it unpulled; take those rows back (idempotent)
 for did, fid, fn, primary in con.execute("""SELECT d.id, f.id, d.filename, f.primary_doc FROM document d JOIN filing f ON f.id=d.filing_id
         WHERE f.pull=1 AND f.primary_doc LIKE 'xsl%/%' AND d.pull=0""").fetchall():
@@ -110,8 +111,8 @@ def index_filing(f):
         is_primary = (fn == primary_name(primary))
         keep, why = keep_document(None, form, items, typ, is_primary, a.images)
         if keep and form in ("8-K", "8-K/A") and not has_ex99 and \
-           not ({x.strip() for x in (items or "").split(",")} & {"2.02", "1.01", "2.01", "5.02"}):
-            keep, why = False, "8-K 7.01/8.01 without an EX-99 exhibit"
+           not ({x.strip() for x in (items or "").split(",")} & EIGHTK_ALWAYS):
+            keep, why = False, NO_EX99
         con.execute("""INSERT OR IGNORE INTO document(filing_id,seq,doc_type,filename,description,index_size,url,pull,
                        not_pulled_reason,status,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
                     (fid, int(seq) if seq.strip().isdigit() else None, typ, fn, (desc or "").strip() or None,

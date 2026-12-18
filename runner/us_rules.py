@@ -19,7 +19,10 @@ FORM_CLASS = {
     "SC 13D": "activist / 5% owner (13D)", "SC 13D/A": "activist / 5% owner (13D)",
     "SCHEDULE 13D": "activist / 5% owner (13D)", "SCHEDULE 13D/A": "activist / 5% owner (13D)",
 }
-EIGHTK_ALWAYS = {"2.02", "1.01", "2.01", "5.02"}
+NEW_8K_ITEMS = {"4.01", "4.02", "1.03", "2.05", "2.06"}          # added by D-037
+EIGHTK_ALWAYS = {"2.02", "1.01", "2.01", "5.02"} | NEW_8K_ITEMS
+LOW_8K = "exists, not pulled: low learning value (8-K items "
+NO_EX99 = "8-K 7.01/8.01 without an EX-99 exhibit"
 EIGHTK_IF_EX99 = {"7.01", "8.01"}
 DATA_ONLY = {"3", "3/A", "4", "4/A", "5", "5/A", "13F-HR", "13F-HR/A", "13F-NT"}   # captured from SEC bulk data sets
 
@@ -50,7 +53,7 @@ def classify_filing(form, items):
             return "current report (8-K learning item)", 1, None
         if its & EIGHTK_IF_EX99:
             return "current report (8-K 7.01/8.01)", 1, None      # kept only if an EX-99 is present (decided at index time)
-        return "current report (8-K other items)", 0, "exists, not pulled: low learning value (8-K items " + ",".join(sorted(its)) + ")"
+        return "current report (8-K other items)", 0, LOW_8K + ",".join(sorted(its)) + ")"
     if form in DATA_ONLY:
         return "data table only", 0, "captured as data table (SEC bulk data set), not as document"
     return "other", 0, "exists, not pulled: low learning value"
@@ -66,3 +69,22 @@ def keep_document(filing_class, form, items, doc_type, is_primary, images=False)
     if t == "GRAPHIC":                      # images shown inside the filing's pages (D-019)
         return (True, None) if images else (False, IMAGE_LATER)
     return False, "exhibit type not on allow-list"
+
+
+def apply_d037(con, now):
+    """8-Ks listed or indexed earlier as not pulled that carry an item D-037 added (idempotent; 8-K/A rule unchanged).
+    Returns (filings re-listed, documents of already indexed filings taken back)."""
+    def new(items):
+        return bool({x.strip() for x in (items or "").split(",")} & NEW_8K_ITEMS)
+    ids = [fid for fid, items in con.execute("SELECT id, items FROM filing WHERE form='8-K' AND pull=0 AND not_pulled_reason LIKE ?",
+                                             (LOW_8K + "%",)) if new(items)]
+    con.executemany("""UPDATE filing SET pull=1, status='expected', not_pulled_reason=NULL, learn_class='current report (8-K learning item)',
+                       updated_at=? WHERE id=?""", [(now, i) for i in ids])
+    # 7.01/8.01 filings without an EX-99 that also carry a new item: their documents were held back at index time
+    docs = [(did, fid) for did, fid, items in con.execute("""SELECT d.id, f.id, f.items FROM document d JOIN filing f ON f.id=d.filing_id
+                WHERE f.form='8-K' AND d.pull=0 AND d.not_pulled_reason=?""", (NO_EX99,)) if new(items)]
+    con.executemany("UPDATE document SET pull=1, status='expected', not_pulled_reason=NULL, updated_at=? WHERE id=?",
+                    [(now, d) for d, _ in docs])
+    con.executemany("UPDATE filing SET status='indexed', updated_at=? WHERE id=? AND status='done'", [(now, f) for _, f in docs])
+    con.commit()
+    return len(ids), len(docs)

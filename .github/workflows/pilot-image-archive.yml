@@ -1,0 +1,81 @@
+name: pilot-image-archive
+# IMG-ARCHIVE-PILOT: manual start only, no schedule. Packs the pilot's loose images into one stored ZIP per filing under
+# "Company Research - Pull/_archive_test/" and proves the round trip. Writes nothing under US/ or _db/; no SEC requests.
+on:
+  workflow_dispatch:
+    inputs:
+      stage:
+        description: "pilot10 = first 10 filings only (build, verify, rebuild); all = the whole test (100-filing stop, restart, all 2,451, verify, rebuild, unpack)"
+        default: "pilot10"
+concurrency: pilot-image-archive
+permissions:
+  contents: read
+jobs:
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 355
+    env:
+      RUNNER: github-actions
+      IN_STAGE: ${{ inputs.stage }}
+      W: ${{ runner.temp }}/imgwork
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: "3.12" }
+      - name: Install pinned packages (hash-checked; requirements.txt)
+        run: pip install --require-hashes -r requirements.txt
+      - name: Unit tests
+        run: python -I runner/test_pack_images.py
+      - name: "run id"
+        run: echo "RUN ${{ github.run_id }} stage $IN_STAGE"
+      - name: "Pilot 10 (first 10 filings)"
+        if: inputs.stage == 'pilot10'
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: |
+          python -I runner/pack_images.py build "$W" --limit 10
+          python -I runner/pack_images.py verify "$W" --limit 10
+          python -I runner/pack_images.py rebuild "$W" --limit 10
+      - name: "(4a) Build the first 100 filings, then stop"
+        if: inputs.stage == 'all'
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: |
+          python -I runner/pack_images.py build "$W" --limit 100
+          python -I runner/pack_images.py snapshot "$W" "$W/snap_100.json"
+      - name: "(4b) Start again: all filings"
+        if: inputs.stage == 'all'
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: |
+          python -I runner/pack_images.py build "$W"
+          python -I runner/pack_images.py snapshot "$W" "$W/snap_all.json"
+          python -I runner/pack_images.py compare "$W/snap_100.json" "$W/snap_all.json"
+      - name: "(1)(2) Download every archive again, re-hash every member"
+        if: inputs.stage == 'all' && always()
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: python -I runner/pack_images.py verify "$W"
+      - name: "(3) Second build from fresh downloads, MD5 equal"
+        if: inputs.stage == 'all' && always()
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: python -I runner/pack_images.py rebuild "$W"
+      - name: "(5) One filing unpacked beside its page"
+        if: inputs.stage == 'all' && always()
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: python -I runner/pack_images.py unpack "$W"

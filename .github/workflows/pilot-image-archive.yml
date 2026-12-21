@@ -17,7 +17,6 @@ jobs:
     env:
       RUNNER: github-actions
       IN_STAGE: ${{ inputs.stage }}
-      W: ${{ runner.temp }}/imgwork
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with: { persist-credentials: false }
@@ -25,6 +24,8 @@ jobs:
         with: { python-version: "3.12" }
       - name: Install pinned packages (hash-checked; requirements.txt)
         run: pip install --require-hashes -r requirements.txt
+      - name: Work folder
+        run: echo "W=$RUNNER_TEMP/imgwork" >> "$GITHUB_ENV"
       - name: Unit tests
         run: python -I runner/test_pack_images.py
       - name: "run id"

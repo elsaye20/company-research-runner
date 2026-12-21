@@ -10,6 +10,7 @@ import db
 from sec_ua import sec_user_agent, assert_sec_host
 from us_rules import keep_document, primary_name, IMAGE_LATER, apply_d037, EIGHTK_ALWAYS, NO_EX99
 from verify import verify_document
+from pack_images import build_zip, check_zip, archive_name   # D-041: one ZIP per filing for the images pass (proved by IMG-ARCHIVE-PILOT)
 
 ap = argparse.ArgumentParser()
 ap.add_argument("dbpath"); ap.add_argument("store")
@@ -127,7 +128,7 @@ def path_for(cik, form, period, acc, seq, fn):
     return f"US/{cik}/{safe_form}/{period}__{acc}/{safe_fn}"
 
 def fetch_document(d):
-    did, url, fn, seq, isz, typ, cik, form, period, acc, filed = d
+    did, url, fn, seq, isz, typ, cik, form, period, acc, filed, fid = d
     con.execute("UPDATE document SET status='attempted', run_id=?, updated_at=? WHERE id=?", (run_id, db.now(), did))
     st, ctype, clen, raw = sec_get(url)
     if st == 200 and clen and str(clen).isdigit() and int(clen) != len(raw):
@@ -150,12 +151,52 @@ def fetch_document(d):
                     ("verify: " + result[:80], retry_date(7), did)); bump("doc_verify_fail"); return
     con.execute("UPDATE document SET status='verified' WHERE id=?", (did,))
     p = path_for(cik, form, period or filed, acc, seq or 0, fn)
+    if a.images and (typ or "").upper() == "GRAPHIC":                # D-041: held until every image of the filing is verified, then one ZIP
+        held.setdefault(fid, {})[did] = (fn, body, md5, p.rsplit("/", 1)[0]); return
     pending.append((pool.submit(store.put, p, body), did, p, md5))
+    while len(pending) >= MAX_PENDING: finish_upload()
+
+def pack_filing(fid, acc):
+    """D-041: build, re-read and queue the one ZIP of a filing's images, only when every image of it was fetched and verified in this run."""
+    h = held.pop(fid, {})
+    if not h: return
+    target = con.execute("""SELECT id, filename, md5, bytes FROM document WHERE filing_id=? AND pull=1 AND upper(doc_type)='GRAPHIC'
+                            AND status!='stored' ORDER BY coalesce(seq,0), id""", (fid,)).fetchall()
+    if any(t[0] not in h for t in target):                           # an image failed: list the filing, pack nothing (rows retry later)
+        bump("filings_not_packed"); not_packed.append(acc); return
+    members = [(t[1], h[t[0]][1]) for t in target]
+    data = build_zip(members)
+    ok, miss, extra, order, meth = check_zip(data, [(t[1], t[2], t[3]) for t in target])
+    if ok != len(target) or miss or extra or not order or not meth:
+        bump("archive_reread_failed"); not_packed.append(acc); return
+    p = h[target[0][0]][3] + "/" + archive_name(acc)
+    pending.append((pool.submit(store.put, p, data), [(t[0], t[1]) for t in target], p, hashlib.md5(data).hexdigest()))
     while len(pending) >= MAX_PENDING: finish_upload()
 
 def finish_upload():
     """Record the oldest upload. Only the main thread writes to the database."""
     fut, did, p, md5 = pending.popleft()
+    if isinstance(did, list):                                        # an images archive: every member row points at it
+        try:
+            sid, smd5 = fut.result()
+        except DriveStop as e:
+            stop[0] = stop[0] or str(e); bump("archive_store_stopped"); return
+        except Exception as e:
+            for m in did:
+                con.execute("UPDATE document SET status='failed', reason_code=?, retry_after=? WHERE id=?",
+                            (f"store: {type(e).__name__}: {str(e)[:150]}", retry_date(1), m[0]))
+            bump("archive_store_error")
+            if ct["archive_store_error"] >= 20: raise RuntimeError("20 archive store errors, stopping") from e
+            return
+        if smd5 != md5:
+            for m in did:
+                con.execute("UPDATE document SET status='failed', reason_code='archive checksum mismatch', retry_after=?, drive_id=?, drive_md5=? WHERE id=?",
+                            (retry_date(1), sid, smd5, m[0]))
+            bump("archive_store_mismatch"); return
+        for m in did:
+            con.execute("UPDATE document SET status='stored', drive_id=?, drive_md5=?, path=?, archive_member=?, reason_code=NULL, retry_after=NULL, updated_at=? WHERE id=?",
+                        (sid, smd5, p, m[1], db.now(), m[0]))
+        bump("archives_stored"); ct["archive_members"] = ct.get("archive_members", 0) + len(did); return
     try:
         sid, smd5 = fut.result()
     except DriveStop as e:                                       # document stays 'verified': the next run stores it
@@ -172,8 +213,8 @@ def finish_upload():
                 (sid, smd5, p, db.now(), did)); bump("doc_stored")
 
 def items_pulled():
-    """Drive items this pull created: stored files + one folder per filing, per (company, form), per company, + database copies."""
-    f, ff, fc, c = con.execute("""SELECT count(*), count(DISTINCT d.filing_id), count(DISTINCT f.cik||'/'||f.form), count(DISTINCT f.cik)
+    """Drive items this pull created: stored files (one item per image archive, not per image) + one folder per filing, per (company, form), per company, + database copies."""
+    f, ff, fc, c = con.execute("""SELECT count(DISTINCT d.drive_id), count(DISTINCT d.filing_id), count(DISTINCT f.cik||'/'||f.form), count(DISTINCT f.cik)
                                   FROM document d JOIN filing f ON f.id=d.filing_id WHERE d.status='stored'""").fetchone()
     dbc = con.execute("SELECT count(*) FROM run WHERE kind='fetch_us'").fetchone()[0]
     return f, ff + fc + c + 2 + dbc
@@ -187,11 +228,12 @@ def facts(why):
     q = {}
     try: q = store.quota() if hasattr(store, "quota") else {}
     except Exception as e: q = {"error": type(e).__name__}
-    line = dict(why=why, files=files, folders=folders, items_pulled=files + folders, items_baseline=a.items_baseline,
+    members = con.execute("SELECT count(*) FROM document WHERE status='stored' AND archive_member IS NOT NULL").fetchone()[0]
+    line = dict(why=why, files=files, archive_members=members, not_packed=len(not_packed), not_packed_list=not_packed[:20], folders=folders, items_pulled=files + folders, items_baseline=a.items_baseline,
                 bytes=b, files_per_run=round(files / runs), filings_left=left, drive=q)
     print("FACTS", json.dumps(line)); return line
 
-stop = [None]
+stop = [None]; held = {}; not_packed = []
 def guard():
     """Stop before the limits rather than at them (D-027)."""
     files, folders = items_pulled()
@@ -234,11 +276,12 @@ try:
         if stop[0]: break
         if time.time() > deadline: outcome = "time limit (will resume)"; break
         if f[6] != "indexed" and not index_filing(f[:6]): continue
-        docs = con.execute("""SELECT d.id, d.url, d.filename, d.seq, d.index_size, d.doc_type, f.cik, f.form, f.report_date, f.accession, f.filing_date
+        docs = con.execute("""SELECT d.id, d.url, d.filename, d.seq, d.index_size, d.doc_type, f.cik, f.form, f.report_date, f.accession, f.filing_date, f.id
                               FROM document d JOIN filing f ON f.id=d.filing_id
                               WHERE d.filing_id=? AND d.pull=1 AND (d.status IN ('expected','attempted','downloaded','verified')
                                     OR (d.status='failed' AND d.retry_after<=?))""", (f[0], today)).fetchall()
         for d in docs: fetch_document(d)
+        if a.images: pack_filing(f[0], f[2])
         batch.append(f[0])
         if len(batch) >= BATCH: finish_batch()
     finish_batch()

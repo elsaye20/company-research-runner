@@ -43,7 +43,8 @@ def now():
 
 
 # Columns added after a table first existed: (table, column, type). Applied on connect, never dropped.
-MIGRATIONS = [("document", "received_bytes", "INTEGER"), ("document", "received_md5", "TEXT"), ("document", "transform", "TEXT")]
+MIGRATIONS = [("document", "received_bytes", "INTEGER"), ("document", "received_md5", "TEXT"), ("document", "transform", "TEXT"),
+              ("document", "archive_member", "TEXT")]   # D-041: set when the image sits inside the filing's _images__<accession>.zip (drive_id/drive_md5/path then name the archive)
 
 
 def connect(path):

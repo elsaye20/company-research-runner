@@ -8,7 +8,7 @@ import sys, os, re, json, time, hashlib, argparse, datetime, http.client, collec
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import db
 from sec_ua import sec_user_agent, assert_sec_host
-from us_rules import keep_document, primary_name, IMAGE_LATER, apply_d037, EIGHTK_ALWAYS, NO_EX99
+from us_rules import keep_document, primary_name, IMAGE_LATER, apply_d037, apply_auditor_letters, EIGHTK_ALWAYS, NO_EX99
 from verify import verify_document
 
 ap = argparse.ArgumentParser()
@@ -45,6 +45,7 @@ if a.images:                                                     # second pass: 
 else:                                                            # rows listed by an earlier run with images on
     con.execute("UPDATE document SET pull=0, status='not pulled', not_pulled_reason=? WHERE pull=1 AND status!='stored' AND upper(doc_type)='GRAPHIC'", (IMAGE_LATER,))
 print("D-037 8-Ks taken back (filings, documents):", apply_d037(con, db.now()))
+print("8-K/A and EX-16 taken back (filings, documents):", apply_auditor_letters(con, db.now()))
 # US-13D: earlier runs did not match an XML-form primary (xsl.../name) and left it unpulled; take those rows back (idempotent)
 for did, fid, fn, primary in con.execute("""SELECT d.id, f.id, d.filename, f.primary_doc FROM document d JOIN filing f ON f.id=d.filing_id
         WHERE f.pull=1 AND f.primary_doc LIKE 'xsl%/%' AND d.pull=0""").fetchall():

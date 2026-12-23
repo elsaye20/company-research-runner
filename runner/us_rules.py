@@ -19,15 +19,18 @@ FORM_CLASS = {
     "SC 13D": "activist / 5% owner (13D)", "SC 13D/A": "activist / 5% owner (13D)",
     "SCHEDULE 13D": "activist / 5% owner (13D)", "SCHEDULE 13D/A": "activist / 5% owner (13D)",
 }
-NEW_8K_ITEMS = {"4.01", "4.02", "1.03", "2.05", "2.06"}          # added by D-037
+NEW_8K_ITEMS = {"4.01", "4.02", "1.03", "2.05", "2.06", "2.04"}          # added by D-037; 2.04 (loan called early) by AUDITOR-LETTERS
+AMENDED_8K_ITEMS = {"2.01", "4.01", "4.02"}                       # an 8-K/A is pulled only with one of these
 EIGHTK_ALWAYS = {"2.02", "1.01", "2.01", "5.02"} | NEW_8K_ITEMS
 LOW_8K = "exists, not pulled: low learning value (8-K items "
+LOW_8KA = "exists, not pulled: low learning value (8-K/A without "
+OFF_LIST = "exhibit type not on allow-list"
 NO_EX99 = "8-K 7.01/8.01 without an EX-99 exhibit"
 EIGHTK_IF_EX99 = {"7.01", "8.01"}
 DATA_ONLY = {"3", "3/A", "4", "4/A", "5", "5/A", "13F-HR", "13F-HR/A", "13F-NT"}   # captured from SEC bulk data sets
 
 # exhibits kept (by SEC's own <TYPE> field); everything else in a pulled filing is listed, not downloaded
-KEEP_EXHIBIT_PREFIX = ("EX-99", "EX-21", "EX-13", "EX-96")
+KEEP_EXHIBIT_PREFIX = ("EX-99", "EX-21", "EX-13", "EX-96", "EX-16")   # EX-16: the outgoing auditor's letter
 
 # documents first, images in a second pass: the reason on a deferred image row, so the second pass can find it
 IMAGE_LATER = "image: second pass"
@@ -47,8 +50,8 @@ def classify_filing(form, items):
     if form in FORM_CLASS:
         return FORM_CLASS[form], 1, None
     if form in ("8-K", "8-K/A"):
-        if form == "8-K/A" and "2.01" not in its:
-            return "current report (8-K/A)", 0, "exists, not pulled: low learning value (8-K/A without item 2.01)"
+        if form == "8-K/A" and not its & AMENDED_8K_ITEMS:
+            return "current report (8-K/A)", 0, LOW_8KA + "item 2.01, 4.01 or 4.02)"
         if its & EIGHTK_ALWAYS:
             return "current report (8-K learning item)", 1, None
         if its & EIGHTK_IF_EX99:
@@ -68,11 +71,11 @@ def keep_document(filing_class, form, items, doc_type, is_primary, images=False)
         return True, None
     if t == "GRAPHIC":                      # images shown inside the filing's pages (D-019)
         return (True, None) if images else (False, IMAGE_LATER)
-    return False, "exhibit type not on allow-list"
+    return False, OFF_LIST
 
 
 def apply_d037(con, now):
-    """8-Ks listed or indexed earlier as not pulled that carry an item D-037 added (idempotent; 8-K/A rule unchanged).
+    """8-Ks listed or indexed earlier as not pulled that carry an item D-037 added (idempotent; 8-K/A: apply_auditor_letters).
     Returns (filings re-listed, documents of already indexed filings taken back)."""
     def new(items):
         return bool({x.strip() for x in (items or "").split(",")} & NEW_8K_ITEMS)
@@ -83,6 +86,24 @@ def apply_d037(con, now):
     # 7.01/8.01 filings without an EX-99 that also carry a new item: their documents were held back at index time
     docs = [(did, fid) for did, fid, items in con.execute("""SELECT d.id, f.id, f.items FROM document d JOIN filing f ON f.id=d.filing_id
                 WHERE f.form='8-K' AND d.pull=0 AND d.not_pulled_reason=?""", (NO_EX99,)) if new(items)]
+    con.executemany("UPDATE document SET pull=1, status='expected', not_pulled_reason=NULL, updated_at=? WHERE id=?",
+                    [(now, d) for d, _ in docs])
+    con.executemany("UPDATE filing SET status='indexed', updated_at=? WHERE id=? AND status='done'", [(now, f) for _, f in docs])
+    con.commit()
+    return len(ids), len(docs)
+
+
+def apply_auditor_letters(con, now):
+    """8-K/As (4.01/4.02) and EX-16 documents listed earlier as not pulled (idempotent; run after apply_d037,
+    which takes back the 2.04 8-Ks). Returns (filings re-listed, EX-16 documents taken back)."""
+    ids = [fid for fid, items in con.execute("SELECT id, items FROM filing WHERE form='8-K/A' AND pull=0 AND not_pulled_reason LIKE ?",
+                                             (LOW_8KA + "%",)) if {x.strip() for x in (items or "").split(",")} & AMENDED_8K_ITEMS]
+    con.executemany("""UPDATE filing SET pull=1, status='expected', not_pulled_reason=NULL, learn_class='current report (8-K learning item)',
+                       updated_at=? WHERE id=?""", [(now, i) for i in ids])
+    # a 7.01/8.01 filing still held back for want of an EX-99 stays held back, its EX-16 too
+    docs = con.execute("""SELECT d.id, d.filing_id FROM document d JOIN filing f ON f.id=d.filing_id
+                WHERE f.pull=1 AND d.pull=0 AND d.not_pulled_reason=? AND upper(d.doc_type) LIKE 'EX-16%'
+                  AND d.filing_id NOT IN (SELECT filing_id FROM document WHERE not_pulled_reason=?)""", (OFF_LIST, NO_EX99)).fetchall()
     con.executemany("UPDATE document SET pull=1, status='expected', not_pulled_reason=NULL, updated_at=? WHERE id=?",
                     [(now, d) for d, _ in docs])
     con.executemany("UPDATE filing SET status='indexed', updated_at=? WHERE id=? AND status='done'", [(now, f) for _, f in docs])

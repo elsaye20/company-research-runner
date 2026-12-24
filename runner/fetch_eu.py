@@ -23,8 +23,15 @@ MAX_UNPACKED = 3_000_000_000
 EXTRA = """
 CREATE TABLE IF NOT EXISTS entity_lei (lei TEXT PRIMARY KEY, name TEXT, country TEXT, exchange TEXT, ticker TEXT, updated_at TEXT);
 CREATE TABLE IF NOT EXISTS filing_lei (filing_id INTEGER PRIMARY KEY REFERENCES filing(id), lei TEXT, country TEXT,
-  date_added TEXT, index_sha256 TEXT, index_errors INTEGER, report_url TEXT, fetch_secs REAL, store_secs REAL);
+  date_added TEXT, index_sha256 TEXT, index_errors INTEGER, report_url TEXT, fetch_secs REAL, store_secs REAL, languages TEXT);
 """
+
+
+def ensure(con):
+    """The EU tables; a copy made before the languages column gets it."""
+    con.executescript(EXTRA)
+    if "languages" not in [r[1] for r in con.execute("PRAGMA table_info(filing_lei)")]: con.execute("ALTER TABLE filing_lei ADD COLUMN languages TEXT")
+    con.commit()
 
 
 class Refused(Exception):
@@ -119,6 +126,34 @@ def verify_package(body, clen, want_sha, lei):
     return False, base + "LEI in the report differs from the record"
 
 
+def languages(body):
+    """The language tags on the root element of the report files themselves (D-002: English or not is recorded, never guessed), or 'not stated'."""
+    tags = set()
+    with zipfile.ZipFile(io.BytesIO(body)) as z:
+        for i in z.infolist():
+            if i.filename.lower().endswith((".xhtml", ".html", ".htm")) and i.file_size:
+                with z.open(i) as f: m = re.search(rb"<(?:\w+:)?html\b[^>]*>", f.read(200_000))
+                m = m and re.search(rb"""\s(?:xml:)?lang\s*=\s*["']([^"']+)["']""", m.group(0))
+                if m: tags.add(m.group(1).decode("ascii", "replace").strip().lower())
+    return ";".join(sorted(tags)) or "not stated"
+
+
+def read_back(store, sid):
+    if hasattr(store, "svc"): return store.svc.files().get_media(fileId=sid).execute(num_retries=5)
+    with open(sid, "rb") as f: return f.read()
+
+
+def fill_languages(con, store, read=read_back):
+    """Filings stored before the language was recorded: read back from the store, MD5 checked, tag recorded."""
+    n = 0
+    for fid, sid, md5 in con.execute("""SELECT f.id, d.drive_id, d.md5 FROM filing f JOIN document d ON d.filing_id=f.id JOIN filing_lei l ON l.filing_id=f.id
+        WHERE f.source=? AND d.status='stored' AND l.languages IS NULL""", (SOURCE,)).fetchall():
+        body = read(store, sid)
+        if hashlib.md5(body).hexdigest() != md5: raise RuntimeError("a stored package read back differs from its MD5")
+        con.execute("UPDATE filing_lei SET languages=? WHERE filing_id=?", (languages(body), fid)); con.commit(); n += 1
+    return n
+
+
 def path_for(lei, form, period, fxo, fn):
     s = lambda x: re.sub(r"[^A-Za-z0-9._-]+", "_", x)
     return f"EU/{s(lei)}/{s(form)}/{period}__{s(fxo)}/{s(fn)}"
@@ -169,7 +204,7 @@ def fetch_all(con, store, max_total, minutes, get=get):
             con.execute("UPDATE document SET status='stored', drive_id=?, drive_md5=?, path=?, reason_code=NULL, retry_after=NULL, updated_at=? WHERE id=?",
                         (sid, smd5, p, db.now(), did))
             con.execute("UPDATE filing SET status='done', reason_code=NULL, retry_after=NULL, updated_at=? WHERE id=?", (db.now(), fid))
-            con.execute("UPDATE filing_lei SET fetch_secs=?, store_secs=? WHERE filing_id=?", (round(secs, 2), round(time.monotonic() - t, 2), fid))
+            con.execute("UPDATE filing_lei SET fetch_secs=?, store_secs=?, languages=? WHERE filing_id=?", (round(secs, 2), round(time.monotonic() - t, 2), languages(body), fid))
             con.commit(); bump("stored")
     except Refused as e: outcome = f"STOP: the site refused ({e})"
     except DriveStop as e: outcome = f"STOP: {e}"
@@ -186,6 +221,7 @@ def facts(con, max_total, wall):
     sizes = sorted(r[0] for r in con.execute("SELECT bytes FROM document WHERE status='stored'"))
     fs, ss = q("SELECT coalesce(sum(fetch_secs),0), coalesce(sum(store_secs),0) FROM filing_lei")
     line = dict(expected=exp, max_total=max_total, by_status=by, stored_bytes=sum(sizes), sizes=sizes, fetch_secs=round(fs, 1), store_secs=round(ss, 1),
+                languages=dict(con.execute("SELECT languages, count(*) FROM filing_lei WHERE languages IS NOT NULL GROUP BY 1")),
                 requests=requests[0], wall_secs=round(wall, 1), verify=dict(con.execute("SELECT verify_result, count(*) FROM document WHERE verify_result IS NOT NULL GROUP BY 1")),
                 failed=dict(con.execute("SELECT reason_code, count(*) FROM document WHERE status='failed' GROUP BY 1")))
     print("FACTS", json.dumps(line)); return line
@@ -204,11 +240,12 @@ def main(argv):
         from local_store import LocalStore; store = LocalStore(argv[2][6:])
     else:
         from drive_store import DriveStore; store = DriveStore()
-    con = db.connect(argv[1]); con.executescript(EXTRA)
+    con = db.connect(argv[1]); ensure(con)
     comp = companies()
     try: n = build_expected(con, comp)
     except Refused as e: print("STOP: the site refused", e); sys.exit(3)
     print(f"companies {len(comp)}; filings in the window {n}", flush=True)
+    print("languages filled in for earlier filings:", fill_languages(con, store), flush=True)
     outcome, ct = fetch_all(con, store, max_total, minutes)
     print(outcome, json.dumps(ct)); facts(con, max_total, time.monotonic() - t0)
     if outcome.startswith("STOP"): sys.exit(3)

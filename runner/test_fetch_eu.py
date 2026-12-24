@@ -8,7 +8,7 @@ from drive_store import DriveStop
 A, B, X = "A" * 18 + "01", "B" * 18 + "02", "X" * 18 + "03"
 def pkg(lei, name="r.xhtml"):
     b = io.BytesIO()
-    with zipfile.ZipFile(b, "w") as z: z.writestr("p/reports/" + name, f'<html><xbrli:identifier scheme="http://standards.iso.org/iso/17442">{lei}</xbrli:identifier></html>' if lei else "<html/>")
+    with zipfile.ZipFile(b, "w") as z: z.writestr("p/reports/" + name, f'<html xmlns="x" xml:lang="EN"><xbrli:identifier scheme="http://standards.iso.org/iso/17442">{lei}</xbrli:identifier></html>' if lei else "<html/>")
     return b.getvalue()
 site, index = {}, []
 def add(lei, period, body, sha=None, country="GB", put=True):
@@ -53,6 +53,15 @@ before = (us.execute("SELECT * FROM filing WHERE source='sec'").fetchall(), us.e
 n = merge_eu.merge(us, con); cnt = lambda: [us.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in ("filing", "document", "filing_lei", "entity_lei", "run")]
 one = cnt(); assert one[:4] == [8, 8, 7, 2], one
 merge_eu.merge(us, con); assert cnt() == one
+langs = dict(con.execute("SELECT f.accession, l.languages FROM filing f JOIN filing_lei l ON l.filing_id=f.id"))
+assert langs[good] == "en" and langs[noid] == "not stated" and langs[gone] is None, langs
+old = db.connect(":memory:"); old.executescript(E.EXTRA.replace(", languages TEXT", "")); E.ensure(old); E.ensure(old)     # an older copy gets the column, once
+assert [r[1] for r in old.execute("PRAGMA table_info(filing_lei)")].count("languages") == 1
+con.execute("UPDATE filing_lei SET languages=NULL"); assert E.fill_languages(con, st) == 2 and E.fill_languages(con, st) == 0
+assert dict(con.execute("SELECT f.accession, l.languages FROM filing f JOIN filing_lei l ON l.filing_id=f.id")) == langs
+con.execute("UPDATE filing_lei SET languages=NULL")
+try: E.fill_languages(con, st, lambda s, i: b"other"); raise SystemExit("a changed file was accepted")
+except RuntimeError: pass
 assert before == (us.execute("SELECT * FROM filing WHERE source='sec'").fetchall(), us.execute("SELECT * FROM document WHERE filing_id=1").fetchall())
 assert us.execute("SELECT count(*) FROM document d JOIN filing f ON f.id=d.filing_id JOIN filing_lei l ON l.filing_id=f.id WHERE d.status='stored' AND f.accession LIKE l.lei||'%'").fetchone()[0] == 2
 print("ALL OK")

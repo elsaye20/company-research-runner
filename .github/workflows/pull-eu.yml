@@ -1,5 +1,6 @@
 name: pull-eu
-# Starts only when runner/eu_run.cfg changes on branch eu-pull. No schedule and no chain. Own concurrency group: never queues with pull-us.
+# Starts only when runner/eu_run.cfg changes on branch eu-pull. No schedule. A finite chain: up to 10 parts, one after another, each resumes from the last
+# database copy (the full pull needs about 42 h, a job may last 6 h); a refusal, a Drive stop or an error ends the chain; nothing left = a part ends at once. Own concurrency group: never queues with pull-us.
 on:
   push:
     branches: [eu-pull]
@@ -10,7 +11,11 @@ permissions:
 jobs:
   pull:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 355
+    strategy:
+      max-parallel: 1
+      fail-fast: true
+      matrix: { part: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10] }
     env:
       RUNNER: github-actions
     steps:

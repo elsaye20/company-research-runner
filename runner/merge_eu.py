@@ -3,7 +3,7 @@ Run it only on the newest copy and only when no pull-us run is in progress. Usag
 import sys, os
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import db
-from fetch_eu import EXTRA, SOURCE
+from fetch_eu import SOURCE, ensure
 
 
 def cols(con, table): return [r[1] for r in con.execute(f"PRAGMA table_info({table})")]
@@ -17,7 +17,7 @@ def upsert(con, table, row, key):
 
 
 def merge(dst, src):
-    dst.executescript(EXTRA); n = {"filing": 0, "document": 0, "entity_lei": 0}
+    ensure(dst); ensure(src); n = {"filing": 0, "document": 0, "entity_lei": 0}
     with dst:
         runs = {}
         for r in src.execute("SELECT id,kind,started_at,ended_at,runner,counts,outcome,notes FROM run WHERE kind='fetch_eu'").fetchall():

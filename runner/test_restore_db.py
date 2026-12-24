@@ -1,5 +1,6 @@
 """python -I runner/test_restore_db.py : restore_latest_db with a fake Drive (no network)."""
 import os, sys, hashlib, tempfile
+import httplib2
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import drive_store as ds
 
@@ -7,13 +8,22 @@ class Req:
     def __init__(s, v): s.v = v
     def execute(s, num_retries=0): return s.v
 
+class Media:
+    """A media request the real MediaIoBaseDownload reads by byte range."""
+    uri, headers = "http://fake/media", {}
+    def __init__(s, body): s.body, s.http = body, s
+    def request(s, uri, method="GET", body=None, headers=None, **k):
+        a, b = (int(x) for x in headers["range"][6:].split("-"))
+        got = s.body[a:b + 1]
+        return httplib2.Response({"status": "206", "content-range": f"bytes {a}-{a + len(got) - 1}/{len(s.body)}"}), got
+
 class Files:
     def __init__(s, items, page): s.items, s.page = items, page
     def list(s, q, orderBy, pageSize, pageToken=None, fields=None):
         items = sorted(s.items, key=lambda h: h["name"], reverse=True)
         a = int(pageToken or 0); b = a + s.page
         return Req({"files": items[a:b], **({"nextPageToken": str(b)} if b < len(items) else {})})
-    def get_media(s, fileId): return Req(next(h["body"] for h in s.items if h["id"] == fileId))
+    def get_media(s, fileId): return Media(next(h["body"] for h in s.items if h["id"] == fileId))
 
 class Svc:
     def __init__(s, items, page=3): s._f = Files(items, page)
@@ -52,6 +62,11 @@ try:
         store([bad]).restore_latest_db(dest); check("only a bad MD5 copy raises", False)
     except ds.NoUsableCopy:
         check("only a bad MD5 copy raises NoUsableCopy", True)
+    check("a bad copy leaves nothing behind, not even its .part", os.listdir(d) == [])
+    ds.PIECE = 7
+    big = item("pull_2026-12-21.sqlite", bytes(range(256)) * 3)
+    got = store([big]).restore_latest_db(dest)
+    check("a copy read in 110 pieces is put together exactly", got == big["name"] and open(dest, "rb").read() == big["body"])
 finally:
     import shutil; shutil.rmtree(d, ignore_errors=True)
 print("all ok" if not fail else "FAILED"); sys.exit(fail)

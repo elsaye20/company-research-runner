@@ -14,11 +14,12 @@ from google.auth.transport.requests import Request
 from google.oauth2.credentials import Credentials
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
-from googleapiclient.http import MediaIoBaseUpload
+from googleapiclient.http import MediaFileUpload, MediaIoBaseDownload, MediaIoBaseUpload
 
 SCOPES = ["https://www.googleapis.com/auth/drive.file"]
 TOP = "Company Research - Pull"
 FOLDER = "application/vnd.google-apps.folder"
+PIECE = 16 * 1024 * 1024   # database copies move in pieces of this size, so memory does not grow with the file (a multiple of 256 KB)
 
 
 def _creds_from_env():
@@ -80,6 +81,30 @@ def _x(req):
         raise
 
 
+def file_md5(path):
+    """MD5 of a file on disk, read in pieces."""
+    h = hashlib.md5()
+    with open(path, "rb") as f:
+        while piece := f.read(1024 * 1024):
+            h.update(piece)
+    return h.hexdigest()
+
+
+class _FilePieces(MediaFileUpload):
+    """Upload from the file, one PIECE in memory at a time. has_stream False makes the client send each piece as bytes:
+    the same piece can then be sent again after a 5xx (a stream is already used up by the first try)."""
+    def has_stream(self):
+        return False
+
+
+def _source(body):
+    """(md5, size, upload media) for bytes, or for a file given by its path (a str), which is never read whole."""
+    kind = "application/octet-stream"
+    if isinstance(body, str):
+        return file_md5(body), os.path.getsize(body), _FilePieces(body, mimetype=kind, chunksize=PIECE, resumable=True)
+    return hashlib.md5(body).hexdigest(), len(body), MediaIoBaseUpload(io.BytesIO(body), mimetype=kind, resumable=len(body) > 5_000_000)
+
+
 def _esc(s):
     return s.replace("\\", "\\\\").replace("'", "\\'")
 
@@ -122,12 +147,13 @@ class DriveStore:
         return fid
 
     def put(self, rel, body):
+        """body: bytes, or the path (str) of a file, which is uploaded in pieces."""
         parts = rel.split("/")
         parent = self.root
         for d in parts[:-1]:
             parent = self._folder(parent, d)
         name = parts[-1]
-        want = hashlib.md5(body).hexdigest()
+        want, size, media = _source(body)
         q = f"name = '{_esc(name)}' and '{parent}' in parents and trashed = false"
         hits = _x(self.svc.files().list(q=q, fields="files(id,md5Checksum)")).get("files", [])
         if hits:
@@ -135,11 +161,10 @@ class DriveStore:
                 h = next(h for h in hits if h.get("md5Checksum") == want)
                 return h["id"], want
             raise RuntimeError(f"refusing to overwrite different content at {rel}")
-        media = MediaIoBaseUpload(io.BytesIO(body), mimetype="application/octet-stream", resumable=len(body) > 5_000_000)
         f = _x(self.svc.files().create(body={"name": name, "parents": [parent]}, media_body=media,
                                        fields="id,md5Checksum,size"))
         got = f.get("md5Checksum")
-        if got != want or int(f.get("size", -1)) != len(body):
+        if got != want or int(f.get("size", -1)) != size:
             raise RuntimeError(f"Drive check failed for {rel}: md5 {got} vs {want}")
         return f["id"], got
 
@@ -158,20 +183,21 @@ class DriveStore:
 
     def fill(self, fid, body, rel):
         """Write the content of a file reserved by this same run (never one written before) and give it its final name,
-        in one request. Returns Drive's MD5."""
-        if not body:
+        in one request. body: bytes, or the path (str) of a file, uploaded in pieces. Returns Drive's MD5."""
+        if not (os.path.getsize(body) if isinstance(body, str) else body):
             raise ValueError("refusing to write an empty file")
         cur = _x(self.svc.files().get(fileId=fid, fields="size"))
         if int(cur.get("size", 0)) != 0:
             raise RuntimeError("refusing to fill a file that already has content")
-        media = MediaIoBaseUpload(io.BytesIO(body), mimetype="application/octet-stream", resumable=True)
+        want, size, media = _source(body)
         f = _x(self.svc.files().update(fileId=fid, body={"name": rel.split("/")[-1]}, media_body=media, fields="md5Checksum,size"))
-        if f.get("md5Checksum") != hashlib.md5(body).hexdigest() or int(f.get("size", -1)) != len(body):
+        if f.get("md5Checksum") != want or int(f.get("size", -1)) != size:
             raise RuntimeError("Drive check failed for the database copy")
         return f["md5Checksum"]
 
     def restore_latest_db(self, dest):
-        """Download the newest usable _db/pull_*.sqlite copy, checked against Drive's MD5.
+        """Download the newest usable _db/pull_*.sqlite copy in pieces, checked on disk against Drive's MD5 and size.
+        It is written as <dest>.part and gets its name only after the check, so a bad or cut-off copy is never at dest.
         Returns its name, or None only when _db holds no file at all (a true first run).
         Raises NoUsableCopy when copies exist but none is usable (all empty or failing their MD5), so no run chains from nothing."""
         parent = self._folder(self.root, "_db")
@@ -190,10 +216,13 @@ class DriveStore:
         for h in copies:
             if int(h.get("size", 0)) <= 0:
                 bad.append(h["name"] + " (empty)"); continue
-            body = self.svc.files().get_media(fileId=h["id"]).execute(num_retries=5)
-            if hashlib.md5(body).hexdigest() != h.get("md5Checksum"):
-                bad.append(h["name"] + " (MD5 differs)"); continue
-            with open(dest, "wb") as f:
-                f.write(body)
+            part = dest + ".part"
+            with open(part, "wb") as f:
+                get, done = MediaIoBaseDownload(f, self.svc.files().get_media(fileId=h["id"]), chunksize=PIECE), False
+                while not done:
+                    _, done = get.next_chunk(num_retries=5)
+            if os.path.getsize(part) != int(h["size"]) or file_md5(part) != h.get("md5Checksum"):
+                os.remove(part); bad.append(h["name"] + " (MD5 differs)"); continue
+            os.replace(part, dest)
             return h["name"]
         raise NoUsableCopy(f"_db holds {len(files)} file(s) but no usable database copy: " + ", ".join(bad[:10]) + (" ..." if len(bad) > 10 else ""))

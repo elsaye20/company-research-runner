@@ -6,12 +6,13 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from drive_store import DriveStore, DriveStop
 
 def read_db(p):
-    """The bytes of a database file. Refuses anything that is not a non-empty SQLite file, so no 0-byte copy is written."""
+    """The path of a database file, checked, for DriveStore.put/fill, which read it in pieces (never whole in memory).
+    Refuses anything that is not a non-empty SQLite file, so no 0-byte copy is written."""
     with open(p, "rb") as f:
-        body = f.read()
-    if not body.startswith(b"SQLite format 3\x00"):
-        raise SystemExit(f"refusing to copy: not a SQLite database ({len(body)} bytes)")
-    return body
+        head = f.read(16)
+    if head != b"SQLite format 3\x00":
+        raise SystemExit(f"refusing to copy: not a SQLite database ({os.path.getsize(p)} bytes)")
+    return str(p)
 
 
 def main(argv, store=None):

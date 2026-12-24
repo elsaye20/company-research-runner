@@ -1,0 +1,44 @@
+name: pull-eu
+# Starts only when runner/eu_run.cfg changes on branch eu-pull. No schedule and no chain. Own concurrency group: never queues with pull-us.
+on:
+  push:
+    branches: [eu-pull]
+    paths: [runner/eu_run.cfg]
+concurrency: pull-eu
+permissions:
+  contents: read
+jobs:
+  pull:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      RUNNER: github-actions
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with: { persist-credentials: false }
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with: { python-version: "3.12" }
+      - name: Install pinned packages (hash-checked; requirements.txt)
+        run: pip install --require-hashes -r requirements.txt
+      - name: Offline test
+        run: python -I runner/test_fetch_eu.py
+      - name: Restore the EU pull's last database copy
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: python -I runner/eu_db.py restore "$RUNNER_TEMP/eu.sqlite"
+      - name: Fetch
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          EU_LEIS: ${{ secrets.EU_LEIS }}
+        run: python -I runner/fetch_eu.py "$RUNNER_TEMP/eu.sqlite" drive: runner/eu_run.cfg
+      - name: Copy the database to Drive
+        if: always()
+        env:
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+        run: python -I runner/eu_db.py save "$RUNNER_TEMP/eu.sqlite"

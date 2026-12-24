@@ -34,7 +34,8 @@ jobs:
           GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
           GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
           EU_LEIS: ${{ secrets.EU_LEIS }}
-        run: python -I runner/fetch_eu.py "$RUNNER_TEMP/eu.sqlite" drive: runner/eu_run.cfg
+        run: |
+          python -I runner/fetch_eu.py "$RUNNER_TEMP/eu.sqlite" drive: runner/eu_run.cfg
       - name: Copy the database to Drive
         if: always()
         env:
